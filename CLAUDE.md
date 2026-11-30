@@ -1,0 +1,207 @@
+# Moloz
+
+A voxel engine in Rust: ray-marched, physically based voxel rendering, destructible bodies,
+rigid-body physics, water, particles, volumetric fog. Games live in **another repository**
+(`../games`) and depend on this crate by path: `moloz = { path = "../../moloz" }`.
+
+This repository is only the engine: library, docs, the scene viewer example, and the
+skills in `.claude/skills/` (how to start a game, verify changes, build procedural worlds).
+Do not put game code here; add an engine feature only when a game needs it and it is
+general enough for other games.
+
+## Layout
+
+| Path | What lives there |
+|---|---|
+| `src/volume.rs` | `Volume`: dense 3D grid of material ids. Fill, carve, connected pieces, ray walk. |
+| `src/material.rs` | `Material`, `Palette` (id 0 = empty, 1..=255 = materials). |
+| `src/world.rs` | `World`: bodies, `raycast`, `carve_sphere`, `explode`, `step`. **The gameplay API.** |
+| `src/physics.rs` | The only file that talks to rapier3d. |
+| `src/occupancy.rs` | World-wide solid/empty grid with mips, used for shadows and AO. |
+| `src/env.rs` | `Environment` (sun, sky, haze, volumetric fog), `Water`, `Style` (post-processing and art knobs). |
+| `src/light.rs` | `Light`: point and spot lights, in `world.lights`. |
+| `src/particles.rs` | `Particles` (in `world.particles`): presets, `emit`, `chips`, emitters. Simulated in `World::step`. |
+| `src/gpu_timer.rs` | GPU time per render pass (timestamp queries). |
+| `src/scene.rs` | JSON scene files → `World`. Format: `docs/scene-format.md`. Scenes: `scenes/`. |
+| `src/render.rs` | wgpu renderer; the pass list is at the top of the file. |
+| `src/shaders/` | One file per pass. `common.wgsl` is prepended to all but `bricks.wgsl`; `ssr.wgsl` also to `reflect` and `water`. |
+| `src/app.rs` | Window loop, `Engine`, `Game` trait, headless mode, `--do` commands. |
+| `src/ui.rs` | Immediate-mode UI: `rect`, `panel`, `text`, `button`. Virtual 720-tall coordinates. |
+| `src/input.rs`, `camera.rs` | Input state (keys, mouse, cursor) and camera (`ray`, `project`). |
+| `src/procgen.rs` | Noise (`fbm2`, `ridge2`, `noise3`), `Rng`, shapes (`capsule`, `blob`, `cylinder`), `World::add_chunked` for huge terrain. |
+| `src/controller.rs` | `FirstPerson`: ready mouse-look/walk/sprint/crouch/jump/swim/fly character; one `update` call per frame. |
+| `examples/viewer.rs` | Flies around a scene file: `scenes/demo.json` (plain), `scenes/cozy.json` (cozy diorama). The engine's own test bed. |
+| `.claude/skills/` | `moloz-new-game`, `moloz-verify`, `moloz-procgen`. |
+
+## Build, run, verify
+
+```sh
+cargo build --release
+cargo test                                         # volume logic, loose pieces
+cargo run --release --example viewer               # window: WASD, mouse, LMB break, RMB throw, E explode
+cargo run --release --example viewer -- scenes/cozy.json
+```
+
+The richer test scenes are games in `../games`: `showcase` (renderer features + benchmark
+flight) and `forest` (procedural island, biomes, giant trees). Use them to check engine
+changes; their commands are in `../games/CLAUDE.md`.
+
+**Check any visual or gameplay change without a window.** `--shot` runs headless, simulates
+`--frames` frames at 60 Hz, saves a PNG and prints body/voxel counts. `--do "FRAME: COMMAND"`
+scripts what happens. Then open the PNG and look at it.
+
+```sh
+V=./target/release/examples/viewer
+$V --shot shots/a.png --frames 90 \
+  --do "5: carve -1.5 1.2 1 1.3" --do "20: explode 6 0 2.5 8 4" --do "89: cam 11 3 8 40 -15"
+$V --shot shots/b.png --bench 120     # ms per frame: update, render, GPU per pass
+$V scenes/cozy.json --shot shots/c.png --do "style posterize 5" --do "env fog_density 0.03"
+../games/target/release/showcase --shot shots/d.png --size 1920x1080 --do "0: path 14" --bench 120
+```
+
+`--bench` prints wall time per frame, CPU time inside `render`, **GPU milliseconds per
+pass** plus the whole GPU frame, and the worst update / GPU frame with its frame number (put
+an event like `--do "40: blast X Y Z"` inside the bench to catch hitches). Use it before and
+after any rendering or destruction change. Screenshots render 24 warm-up frames first so TAA
+and auto exposure settle; `--live` instead draws every simulated frame (TAA in motion).
+`MOLOZ_SLOW=1` prints any physics step slower than 8 ms. `MOLOZ_TRACE=1` (window) prints
+every 2 s where frame time goes: tick, swapchain acquire, render (CPU), present, GPU frame.
+Windowed frame rate on Wayland is capped by the monitor the window lands on, even with
+`--novsync`, and an idle-ish GPU clocks down; judge GPU cost by `--bench` headless.
+
+Commands (`Engine::command` in `app.rs`): `cam X Y Z YAW PITCH`, `look X Y Z`,
+`carve X Y Z RADIUS [POWER]`, `shoot RADIUS [POWER]`, `explode X Y Z RADIUS STRENGTH`,
+`style KEY VALUE`, `env KEY VALUE`, `click X Y` (press the left button at a pixel for one frame), `info`. Add new ones there when a feature needs scripting.
+A game adds its own by implementing `Game::command` (see `../games/CLAUDE.md` for theirs).
+
+Reference numbers (RTX 3070): viewer demo at 1280×720 ≈ 1.5 ms GPU; showcase at 1920×1080
+≈ 7.3 ms GPU per frame (fog 1.7, lighting 1.7 with 2 shadow rays, reflect 0.9); forest
+island (226 bodies, 4.3 M voxels) at 1600×900 ≈ 4.5 ms GPU, built in 0.5 s.
+
+## Conventions
+
+- Right-handed, Y up, metres. One voxel = `World::voxel_size()` (0.1 m in most scenes, 0.2 m on the forest island).
+- A body's `pos` is the world position of its volume's **minimum corner**; `rot` rotates about that corner.
+  Voxel `(x,y,z)` occupies `[x,x+1]×[y,y+1]×[z,z+1]` in voxel units.
+- Static bodies should sit on multiples of the voxel size and be unrotated, so they line up
+  with the occupancy grid and get exact shadows.
+- Camera yaw 0 looks down −Z; yaw and pitch are in degrees.
+- Colours are `"#rrggbb"` sRGB strings everywhere in data.
+- Scene files reject unknown fields: a typo is an error, not a silent no-op.
+
+## How rendering works
+
+Deferred, HDR, physically based. In order (see the top of `render.rs`):
+
+1. **Bricks** (compute): after voxels change, mark which 8×8×8 bricks of a body hold
+   anything. Only the changed region is re-uploaded and re-marked (`Body::dirty`).
+2. **G-buffer**: each body is one draw call of its bounding box. The fragment shader walks
+   the view ray through the body's voxels, skipping empty bricks whole. Writes colour +
+   material id, normal, ray distance and depth. No meshes exist anywhere.
+3. **Lighting**: GGX shading using each material's `roughness`/`metallic` (palette row 1).
+   Sun shadows are rays traced through the world occupancy grid's mip pyramid; AO samples
+   the same mips. Point/spot lights loop over `world.lights` (optional traced shadows).
+   Under water: absorption and animated caustics. Also writes how much environment each
+   pixel reflects.
+4. **Reflect**: screen-space reflections, falling back to the sky (blocked by the
+   occupancy grid indoors). Glossy lobes are jittered per frame; TAA averages them.
+5. **Water**: Gerstner-wave grid around the camera; refraction of a copy of the scene,
+   depth tint, SSR, shadow-aware sun glitter, shore foam.
+6. **Volumetric** (half size): ray-marched fog with sun shafts (coarse occupancy shadows),
+   sky light and lights. Under water it becomes murk.
+7. **Composite**: haze, under-water absorption, fog; outline ink is computed here and
+   carried in alpha.
+8. **Particles**: sorted soft sprites, lit per particle; premultiplied alpha so smoke and
+   additive glow share one pipeline.
+9. **TAA**: jittered camera; bodies write motion vectors in the G-buffer (from last frame's
+   model matrix), sky and water reproject by depth; YCoCg variance clipping. Outline ink
+   rides along in alpha.
+10. **Bloom** (13-tap down / tent up, 6 levels), **anamorphic** streaks, **auto exposure**.
+11. **Post**: upscales when `Style::render_scale` < 1, then chromatic aberration, tilt shift,
+    sharpen, bloom, lens flare, exposure, ACES or AgX, outline ink, contrast, saturation,
+    posterize, vignette, grain, crosshair.
+
+Noise control: soft shadows, glossy reflections and fog are stochastic (a few rays per pixel,
+changing every frame) and TAA averages them. Reflections sample a narrowed GGX lobe and clamp
+bright hits on rough surfaces; fog is blurred when composited. If you add a stochastic
+effect, keep its per-pixel variance low or it shows as a crawling dither.
+
+Every look knob is data in `Environment`, `Style` and `Water` (see `docs/scene-format.md`),
+changeable at runtime with `--do "style KEY VALUE"` / `env KEY VALUE`. The cozy look:
+`bevel`, `shadow_tint`, `tilt_shift`, `outline`, pastel palette, narrow `fov`. The cinematic
+look (showcase): `volumetric`, `auto_exposure`, `anamorphic`, `lens_flare`, `chromatic`, `grain`.
+
+`Globals` in `render.rs` and `common.wgsl` must stay identical, field for field. Same for
+`BodyUniform`/`BodyU`, `LightGpu`/`Light`, `ParticleGpu`/`Inst`. WGSL notes: index arrays
+with a loop variable only when they are `var`, not `let` (it silently misbehaved); `patch`
+is a reserved word. Effects applied before tone mapping lose contrast on bright pixels —
+that is why outline ink is applied in post, after tone mapping.
+
+## Lights, water, particles
+
+- `world.lights.push(Light::point(pos, "#ffb46b", 6.0, 10.0))`, `Light::spot(pos, dir, color,
+  intensity, cone_deg, range).with_shadows()`. Edit `intensity`/`pos` every frame to flicker
+  or follow. Max 128; each costs a loop iteration per pixel within its range.
+- `world.water = Some(Water { level, area, .. })`. `world.in_water(p)`, `world.water_hit(o, d, max)`.
+  Dynamic bodies get buoyancy from their voxel volume (density < 1000 floats).
+- `world.particles.emit(Preset::Sparks, pos, normal, 20)`, `.chips(pos, normal, color, 12)`,
+  `.add_emitter(Emitter::new(Preset::Fire, pos, 60.0).scaled(0.8))`, or `spawn(Particle { .. })`.
+  Sparks and chips bounce off solid voxels and die in water.
+- `World::set_scale(ghost, s)` draws a ghost at a finer voxel size (first-person weapons).
+
+## Characters and ghosts
+
+- `FirstPerson::spawn(&mut world, feet)` + `me.update(engine, dt)` is a complete
+  first-person character (V toggles flying). Build on it rather than writing movement again.
+- `world.physics.add_character` makes an upright, frictionless capsule that collides with
+  everything. Steer it by reading and setting its velocity (`character`, `set_character_velocity`).
+- `World::add_ghost` makes a body that is drawn but has no physics and cannot be carved;
+  move it with `set_pose`. Flags: `hittable` (rays stop at it), `shadow`, `visible`.
+  Typical uses: character figures, held weapons, ropes.
+- UI is immediate mode: call `engine.ui.panel/text/button` every frame inside `Game::update`.
+  Check `engine.ui.hot()` before treating a click as a click on the world. The font is
+  `assets/font.ttf` (Noto Sans Bold, OFL licence); it includes Turkish letters.
+- Mouse: first-person games leave `engine.capture_cursor` true. Cursor-driven games set it
+  to false and use `engine.input.cursor` with `camera.ray(cursor, engine.screen)`.
+- `Style::crosshair` draws a centre dot; `Engine::status` shows text in the window title.
+
+## How destruction works
+
+`World::carve_sphere` removes voxels whose material `strength` ≤ the tool's `power`, then
+`after_edit` finds what broke off. Pieces no longer attached become new dynamic bodies;
+pieces under `min_debris_voxels` are deleted.
+
+- Static bodies: `Volume::loose_pieces` searches only around the hole, heading downwards
+  first, for pieces that no longer reach the bottom layer (y = 0). Cost depends on the hole,
+  not the body (0.5 ms on a 2-million-voxel floor; a full flood fill took 29 ms).
+- Dynamic bodies: full `components()`, keep the largest piece (they are small).
+- Static colliders get fixed zero mass properties (`physics.rs`); otherwise rapier
+  recomputes the mass of every voxel when one is removed (77 ms on the showcase floor).
+- `World::scorch(center, radius)` blackens exposed surfaces (each material gets a
+  `"<name>#burnt"` twin). `World::set_scale` is for drawing only.
+
+## Procedural worlds
+
+`procgen.rs` has the building blocks; `../games/forest` is the worked example (biomes from
+temperature/moisture noise, chunked terrain, parallel tree growth). Rules learned there:
+
+- Precompute per-column data (height, biome) once, then let `add_chunked`'s per-voxel
+  closure only read it. 33 M voxels generate in well under a second on 16 threads.
+- Fill terrain only a few voxels below the surface, but down to the lowest neighbouring
+  column, so the shell stays connected and each chunk's lowest layer anchors it.
+- Big plants are separate static bodies: build into a generous `Volume`, then `cropped()`.
+- Budget: occupancy costs about 2.2 bytes per voxel of `bounds` on the CPU and 1.15 on the
+  GPU; a larger voxel size (0.2 m) buys a bigger world.
+
+## Known limits / next steps
+
+- One draw call and one 3D texture per body; fine for hundreds, not tens of thousands.
+- A body is at most 512 voxels per axis. Big levels = several bodies.
+- Shadows and AO only exist inside the scene's `bounds`.
+- The occupancy texture is sized when the renderer starts; do not swap in a `World` with
+  different bounds afterwards.
+- Light from emissive voxels does not spread; place a `Light` next to glowing things.
+- Voxel normals are axis-aligned, so curved mirror surfaces look blocky; flat ones reflect well.
+- The water surface is one plane per world.
+- Not built yet: MagicaVoxel `.vox` import, save files, networking, sound, joints,
+  quality presets beyond `render_scale`.

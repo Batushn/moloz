@@ -1,0 +1,734 @@
+//! `World`: every body, the palette, the look, physics and the occupancy grid.
+//!
+//! This is the gameplay-facing API. Typical use:
+//! ```ignore
+//! let id = world.add_body("crate", volume, pos, Quat::IDENTITY, true);
+//! if let Some(hit) = world.raycast(eye, dir, 50.0) {
+//!     world.carve_sphere(hit.pos, 0.6, 1.0);
+//! }
+//! world.step(1.0 / 60.0);
+//! ```
+
+use crate::env::{Environment, Style, Water};
+use crate::light::Light;
+use crate::material::Palette;
+use crate::particles::Particles;
+use crate::occupancy::{CellBox, Occupancy};
+use crate::physics::{PhysHandle, Physics};
+use crate::volume::Volume;
+use glam::{IVec3, Quat, UVec3, Vec3};
+use std::collections::BTreeMap;
+
+pub type BodyId = u32;
+
+/// A rigid piece of voxels. Local space is in metres: voxel (x,y,z) sits at
+/// `(x,y,z) * voxel_size`, so `pos` is the world position of the volume's min corner.
+pub struct Body {
+    pub name: String,
+    pub volume: Volume,
+    pub pos: Vec3,
+    pub rot: Quat,
+    /// Dynamic bodies are moved by physics. Static ones never move.
+    pub dynamic: bool,
+    /// Bumped whenever voxels change, so the renderer re-uploads the volume.
+    pub revision: u32,
+    /// `None` for ghosts: bodies that are drawn but have no physics (see `World::add_ghost`).
+    pub(crate) phys: Option<PhysHandle>,
+    /// False = rays pass through (`World::raycast` ignores the body).
+    pub hittable: bool,
+    /// False = the body casts no shadow and gives no ambient occlusion.
+    pub shadow: bool,
+    /// False = the body is not drawn (it can still cast a shadow and stop rays).
+    pub visible: bool,
+    /// Drawing scale (1 = world voxel size). Only for ghosts that cast no shadow, e.g. a
+    /// finely detailed weapon in a first-person view; physics and shadows ignore it.
+    pub scale: f32,
+    /// Cells this body was last stamped into (dynamic bodies only).
+    last_stamp: Option<CellBox>,
+    moved: bool,
+    /// Voxel boxes changed since the renderer last uploaded this body.
+    pub(crate) dirty: Vec<(IVec3, IVec3)>,
+    /// Number of solid voxels, kept up to date for buoyancy.
+    voxels: usize,
+    /// Was partly under water last step (to splash once when it falls in).
+    wet: bool,
+}
+
+impl Body {
+    /// World position of a point given in local voxel units.
+    pub fn voxel_to_world(&self, voxel: Vec3, voxel_size: f32) -> Vec3 {
+        self.pos + self.rot * (voxel * voxel_size)
+    }
+
+    /// Local voxel-unit coordinates of a world position.
+    pub fn world_to_voxel(&self, world: Vec3, voxel_size: f32) -> Vec3 {
+        self.rot.inverse() * (world - self.pos) / voxel_size
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RayHit {
+    pub body: BodyId,
+    /// Voxel that was hit, in the body's local grid.
+    pub voxel: IVec3,
+    pub pos: Vec3,
+    /// World-space surface normal.
+    pub normal: Vec3,
+    pub distance: f32,
+    pub material: u8,
+}
+
+#[derive(Default, Debug)]
+pub struct CarveResult {
+    /// Voxels destroyed.
+    pub removed: usize,
+    /// Bodies that broke off and became dynamic debris.
+    pub new_bodies: Vec<BodyId>,
+    /// Voxels destroyed, per material id (index = id). Empty when nothing was removed.
+    pub by_material: Vec<u32>,
+    /// Voxels inside the sphere that were too strong for the tool.
+    pub resisted: usize,
+}
+
+pub struct World {
+    voxel_size: f32,
+    pub palette: Palette,
+    pub env: Environment,
+    pub style: Style,
+    pub physics: Physics,
+    pub occupancy: Occupancy,
+    bodies: BTreeMap<BodyId, Body>,
+    next_id: BodyId,
+    /// World boxes whose static content changed and must be re-stamped.
+    static_dirty: Vec<(Vec3, Vec3)>,
+    /// Stamps left behind by dynamic bodies that no longer exist.
+    ghost_stamps: Vec<CellBox>,
+    /// Broken-off pieces with fewer voxels than this simply vanish.
+    pub min_debris_voxels: usize,
+    /// Dynamic bodies falling below this height are deleted.
+    pub kill_y: f32,
+    /// Point and spot lights. Edit freely; the renderer reads them every frame.
+    pub lights: Vec<Light>,
+    /// The water surface, if there is one.
+    pub water: Option<Water>,
+    /// Smoke, fire, sparks… simulated in `step`.
+    pub particles: Particles,
+}
+
+impl World {
+    /// `voxel_size` is in metres (Teardown uses 0.1). The occupancy grid covers
+    /// `occupancy_dims` voxels starting at `occupancy_origin`; nothing outside it casts shadows.
+    pub fn new(voxel_size: f32, occupancy_origin: Vec3, occupancy_dims: UVec3) -> Self {
+        Self {
+            voxel_size,
+            palette: Palette::default(),
+            env: Environment::default(),
+            style: Style::default(),
+            physics: Physics::default(),
+            occupancy: Occupancy::new(occupancy_origin, voxel_size, occupancy_dims),
+            bodies: BTreeMap::new(),
+            next_id: 1,
+            static_dirty: Vec::new(),
+            ghost_stamps: Vec::new(),
+            min_debris_voxels: 6,
+            kill_y: -40.0,
+            lights: Vec::new(),
+            water: None,
+            particles: Particles::default(),
+        }
+    }
+
+    pub fn voxel_size(&self) -> f32 {
+        self.voxel_size
+    }
+
+    pub fn body(&self, id: BodyId) -> Option<&Body> {
+        self.bodies.get(&id)
+    }
+
+    pub fn bodies(&self) -> impl Iterator<Item = (BodyId, &Body)> {
+        self.bodies.iter().map(|(&id, b)| (id, b))
+    }
+
+    pub(crate) fn body_mut_internal(&mut self, id: BodyId) -> &mut Body {
+        self.bodies.get_mut(&id).expect("body exists")
+    }
+
+    pub fn body_count(&self) -> usize {
+        self.bodies.len()
+    }
+
+    /// First body with this name.
+    pub fn find(&self, name: &str) -> Option<BodyId> {
+        self.bodies.iter().find(|(_, b)| b.name == name).map(|(&id, _)| id)
+    }
+
+    fn density_of(&self, volume: &Volume) -> f32 {
+        let (mut sum, mut n) = (0.0f64, 0u32);
+        volume.for_each_solid(|_, m| {
+            sum += self.palette.get(m).map_or(800.0, |m| m.density) as f64;
+            n += 1;
+        });
+        if n == 0 {
+            800.0
+        } else {
+            (sum / n as f64) as f32
+        }
+    }
+
+    /// Adds a body. Returns `None` when the volume has no solid voxels.
+    pub fn add_body(&mut self, name: &str, volume: Volume, pos: Vec3, rot: Quat, dynamic: bool) -> Option<BodyId> {
+        if volume.is_empty() {
+            return None;
+        }
+        let density = self.density_of(&volume);
+        let phys = self.physics.add(&volume, self.voxel_size, pos, rot, dynamic, density);
+        let id = self.next_id;
+        self.next_id += 1;
+        let voxels = volume.count();
+        let body = Body {
+            dirty: Vec::new(),
+            voxels,
+            wet: false,
+            scale: 1.0,
+            name: name.into(),
+            volume,
+            pos,
+            rot,
+            dynamic,
+            revision: 0,
+            phys: Some(phys),
+            hittable: true,
+            shadow: true,
+            visible: true,
+            last_stamp: None,
+            moved: true,
+        };
+        if !dynamic {
+            self.static_dirty.push(self.world_box(&body));
+        }
+        self.bodies.insert(id, body);
+        Some(id)
+    }
+
+    /// Adds a ghost: a body that is drawn but has no physics and cannot be carved. You move
+    /// it yourself with [`World::set_pose`]. Use it for characters' looks, held items, ropes.
+    /// `hittable` decides whether rays stop at it; `shadow` whether it casts one.
+    pub fn add_ghost(&mut self, name: &str, volume: Volume, pos: Vec3, rot: Quat, hittable: bool, shadow: bool) -> BodyId {
+        let id = self.next_id;
+        self.next_id += 1;
+        let voxels = volume.count();
+        let body = Body {
+            name: name.into(),
+            volume,
+            pos,
+            rot,
+            dynamic: true,
+            revision: 0,
+            phys: None,
+            hittable,
+            shadow,
+            visible: true,
+            last_stamp: None,
+            moved: true,
+            dirty: Vec::new(),
+            voxels,
+            wet: false,
+            scale: 1.0,
+        };
+        self.bodies.insert(id, body);
+        id
+    }
+
+    pub fn is_ghost(&self, id: BodyId) -> bool {
+        self.bodies.get(&id).is_some_and(|b| b.phys.is_none())
+    }
+
+    /// Moves a ghost. Has no effect on bodies that physics controls.
+    pub fn set_pose(&mut self, id: BodyId, pos: Vec3, rot: Quat) {
+        if let Some(b) = self.bodies.get_mut(&id).filter(|b| b.phys.is_none()) {
+            if b.pos != pos || b.rot != rot {
+                b.pos = pos;
+                b.rot = rot;
+                b.moved = true;
+            }
+        }
+    }
+
+    /// Draws a ghost at a different voxel size (`scale` × the world's). See `Body::scale`.
+    pub fn set_scale(&mut self, id: BodyId, scale: f32) {
+        if let Some(b) = self.bodies.get_mut(&id).filter(|b| b.phys.is_none()) {
+            b.scale = scale;
+        }
+    }
+
+    pub fn set_visible(&mut self, id: BodyId, visible: bool) {
+        if let Some(b) = self.bodies.get_mut(&id) {
+            b.visible = visible;
+        }
+    }
+
+    /// Changes a ghost's voxels in place (the grid size stays the same).
+    pub fn edit_ghost(&mut self, id: BodyId, edit: impl FnOnce(&mut Volume)) {
+        if let Some(b) = self.bodies.get_mut(&id).filter(|b| b.phys.is_none()) {
+            edit(&mut b.volume);
+            b.revision += 1;
+            b.dirty.push((IVec3::ZERO, b.volume.size().as_ivec3() - 1));
+            b.moved = true;
+        }
+    }
+
+    /// Mass of a body in kg (0 for ghosts and unknown ids).
+    pub fn mass(&self, id: BodyId) -> f32 {
+        self.bodies.get(&id).and_then(|b| b.phys).map_or(0.0, |h| self.physics.mass(h))
+    }
+
+    pub fn remove_body(&mut self, id: BodyId) {
+        if let Some(body) = self.bodies.remove(&id) {
+            if let Some(h) = body.phys {
+                self.physics.remove(h);
+            }
+            if body.dynamic {
+                // Leave a ghost entry so the next refresh erases its old stamp.
+                if let Some(cells) = body.last_stamp {
+                    self.ghost_stamps.push(cells);
+                }
+            } else {
+                self.static_dirty.push(self.world_box(&body));
+            }
+        }
+    }
+
+    /// Axis-aligned world box around a body.
+    fn world_box(&self, body: &Body) -> (Vec3, Vec3) {
+        let size = body.volume.size().as_vec3() * self.voxel_size;
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for i in 0..8 {
+            let corner = Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32) * size;
+            let w = body.pos + body.rot * corner;
+            lo = lo.min(w);
+            hi = hi.max(w);
+        }
+        (lo, hi)
+    }
+
+    /// Nearest solid voxel along a ray. `dir` need not be normalised.
+    pub fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<RayHit> {
+        self.raycast_ignoring(origin, dir, max_distance, &[])
+    }
+
+    /// Like [`World::raycast`] but passes through the listed bodies.
+    pub fn raycast_ignoring(&self, origin: Vec3, dir: Vec3, max_distance: f32, ignore: &[BodyId]) -> Option<RayHit> {
+        let dir = dir.normalize_or_zero();
+        let mut best: Option<RayHit> = None;
+        for (&id, body) in &self.bodies {
+            if !body.hittable || ignore.contains(&id) {
+                continue;
+            }
+            let limit = best.map_or(max_distance, |h| h.distance);
+            let inv = body.rot.inverse();
+            let o = inv * (origin - body.pos) / self.voxel_size;
+            let d = inv * dir;
+            // `d` stays unit length, so local t is in voxels.
+            if let Some((voxel, t, n)) = body.volume.raycast(o, d, limit / self.voxel_size) {
+                let distance = t * self.voxel_size;
+                if distance < limit {
+                    best = Some(RayHit {
+                        body: id,
+                        voxel,
+                        pos: origin + dir * distance,
+                        normal: body.rot * n.as_vec3(),
+                        distance,
+                        material: body.volume.get(voxel),
+                    });
+                }
+            }
+        }
+        best
+    }
+
+    /// Destroys voxels inside a world-space sphere. A voxel breaks when
+    /// `power >= material.strength`. Pieces that lose their support become dynamic bodies.
+    pub fn carve_sphere(&mut self, center: Vec3, radius: f32, power: f32) -> CarveResult {
+        let mut result = CarveResult::default();
+        let vs = self.voxel_size;
+        let ids: Vec<BodyId> = self.bodies.iter().filter(|(_, b)| b.phys.is_some()).map(|(&id, _)| id).collect();
+        for id in ids {
+            let removed = {
+                let palette = &self.palette;
+                let body = self.bodies.get_mut(&id).unwrap();
+                let local = body.world_to_voxel(center, vs);
+                let (by_material, resisted) = (&mut result.by_material, &mut result.resisted);
+                body.volume.carve_sphere(local, radius / vs, |m| {
+                    let breaks = palette.get(m).is_none_or(|mat| power >= mat.strength);
+                    if breaks {
+                        if by_material.is_empty() {
+                            by_material.resize(256, 0);
+                        }
+                        by_material[m as usize] += 1;
+                    } else {
+                        *resisted += 1;
+                    }
+                    breaks
+                })
+            };
+            if removed.is_empty() {
+                continue;
+            }
+            result.removed += removed.len();
+            self.after_edit(id, &removed, &mut result.new_bodies);
+        }
+        result
+    }
+
+    /// Bookkeeping after voxels were removed from a body: split loose pieces off,
+    /// update physics, and flag everything that needs re-uploading.
+    fn after_edit(&mut self, id: BodyId, removed: &[IVec3], new_bodies: &mut Vec<BodyId>) {
+        let vs = self.voxel_size;
+        let mut body = self.bodies.remove(&id).unwrap();
+        body.revision += 1;
+        body.moved = true;
+        let (pos, rot, dynamic) = (body.pos, body.rot, body.dynamic);
+        let mut phys = body.phys.expect("ghosts are never carved");
+        let velocity = if dynamic { self.physics.velocity(phys) } else { (Vec3::ZERO, Vec3::ZERO) };
+        let mut gone: Vec<IVec3> = removed.to_vec();
+        let mut pieces = Vec::new();
+        if dynamic {
+            // Dynamic bodies are small: label every piece and keep the biggest.
+            let (mut comps, labels) = body.volume.components();
+            comps.sort_by_key(|c| std::cmp::Reverse(c.count));
+            for c in comps.iter().skip(1) {
+                let piece = body.volume.extract(c, &labels);
+                piece.for_each_solid(|p, _| gone.push(p + c.min));
+                if c.count >= self.min_debris_voxels {
+                    pieces.push((piece, c.min));
+                }
+            }
+        } else {
+            // Static bodies can be huge: only search around the hole for pieces that no
+            // longer reach the bottom layer.
+            let mut loose = body.volume.loose_pieces(removed, 150_000);
+            let left = body.voxels.saturating_sub(removed.len());
+            if !loose.is_empty() && loose.iter().map(|p| p.voxels.len()).sum::<usize>() >= left {
+                // Nothing reaches the bottom any more (or never did): the biggest piece stays.
+                loose.sort_by_key(|p| std::cmp::Reverse(p.voxels.len()));
+                loose.remove(0);
+            }
+            for piece in loose {
+                let mut vol = Volume::new((piece.max - piece.min + 1).as_uvec3());
+                for &p in &piece.voxels {
+                    vol.set(p - piece.min, body.volume.get(p));
+                    body.volume.set(p, 0);
+                    gone.push(p);
+                }
+                if piece.voxels.len() >= self.min_debris_voxels {
+                    pieces.push((vol, piece.min));
+                }
+            }
+        }
+
+        let (mut lo, mut hi) = (IVec3::MAX, IVec3::MIN);
+        for &p in &gone {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        body.dirty.push((lo, hi));
+        body.voxels = body.voxels.saturating_sub(gone.len());
+        if !dynamic {
+            // Only the cells that actually lost voxels need re-stamping.
+            let (mut wlo, mut whi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for i in 0..8 {
+                let pick = IVec3::new(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+                let corner = IVec3::select(pick.cmpeq(IVec3::ONE), hi + 1, lo).as_vec3();
+                let w = pos + rot * (corner * vs);
+                wlo = wlo.min(w);
+                whi = whi.max(w);
+            }
+            self.static_dirty.push((wlo, whi));
+        }
+
+        if body.voxels == 0 {
+            self.physics.remove(phys);
+            if let Some(cells) = body.last_stamp {
+                self.ghost_stamps.push(cells);
+            }
+        } else {
+            if dynamic {
+                let density = self.density_of(&body.volume);
+                self.physics.rebuild(&mut phys, &body.volume, vs, density);
+                body.phys = Some(phys);
+            } else {
+                self.physics.remove_voxels(phys, &gone);
+            }
+            self.bodies.insert(id, body);
+        }
+
+        for (piece, min) in pieces {
+            let piece_pos = pos + rot * (min.as_vec3() * vs);
+            if let Some(new_id) = self.add_body("debris", piece, piece_pos, rot, true) {
+                self.set_velocity(new_id, velocity.0, velocity.1);
+                new_bodies.push(new_id);
+            }
+        }
+    }
+
+    pub fn set_velocity(&mut self, id: BodyId, linear: Vec3, angular: Vec3) {
+        if let Some(h) = self.bodies.get(&id).filter(|b| b.dynamic).and_then(|b| b.phys) {
+            self.physics.set_velocity(h, linear, angular);
+        }
+    }
+
+    /// Pushes a dynamic body at a world point. `impulse` is in kg·m/s.
+    pub fn apply_impulse(&mut self, id: BodyId, impulse: Vec3, point: Vec3) {
+        if let Some(h) = self.bodies.get(&id).filter(|b| b.dynamic).and_then(|b| b.phys) {
+            self.physics.apply_impulse_at(h, impulse, point);
+        }
+    }
+
+    /// Pushes every dynamic body near `center` outwards, like a blast wave.
+    pub fn explode(&mut self, center: Vec3, radius: f32, strength: f32) {
+        let vs = self.voxel_size;
+        for body in self.bodies.values().filter(|b| b.dynamic) {
+            let Some(phys) = body.phys else { continue };
+            let mid = body.voxel_to_world(body.volume.size().as_vec3() * 0.5, vs);
+            let offset = mid - center;
+            let dist = offset.length();
+            if dist < radius {
+                let falloff = 1.0 - dist / radius;
+                let impulse = offset.normalize_or(Vec3::Y) * strength * falloff * self.physics.mass(phys);
+                self.physics.apply_impulse_at(phys, impulse, mid);
+            }
+        }
+    }
+
+    /// Blackens exposed surfaces around a point, as an explosion or a fire would.
+    /// Breaks nothing. Each material gets a darker twin named `"<name>#burnt"`.
+    pub fn scorch(&mut self, center: Vec3, radius: f32) {
+        let vs = self.voxel_size;
+        let r = radius / vs;
+        let mut changes: Vec<(BodyId, Vec<(IVec3, u8)>)> = Vec::new();
+        for (&id, body) in self.bodies.iter().filter(|(_, b)| b.phys.is_some()) {
+            let c = body.world_to_voxel(center, vs);
+            let size = body.volume.size().as_ivec3();
+            let lo = (c - r).floor().as_ivec3().max(IVec3::ZERO);
+            let hi = (c + r).ceil().as_ivec3().min(size - 1);
+            if lo.cmpgt(hi).any() {
+                continue;
+            }
+            let mut list = Vec::new();
+            for z in lo.z..=hi.z {
+                for y in lo.y..=hi.y {
+                    for x in lo.x..=hi.x {
+                        let p = IVec3::new(x, y, z);
+                        let m = body.volume.get(p);
+                        if m == 0 {
+                            continue;
+                        }
+                        let d = (p.as_vec3() + 0.5).distance(c) / r;
+                        let exposed = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z].iter().any(|&n| body.volume.get(p + n) == 0);
+                        if d < 1.0 && exposed && noise(p) < (1.0 - d) * 1.7 {
+                            list.push((p, m));
+                        }
+                    }
+                }
+            }
+            if !list.is_empty() {
+                changes.push((id, list));
+            }
+        }
+        let mut twins = std::collections::HashMap::new();
+        for (id, list) in changes {
+            let mapped: Vec<(IVec3, u8)> = list.into_iter().map(|(p, m)| (p, *twins.entry(m).or_insert_with(|| self.burnt(m)))).collect();
+            let body = self.bodies.get_mut(&id).expect("listed above");
+            let (mut lo, mut hi) = (IVec3::MAX, IVec3::MIN);
+            for (p, m) in mapped {
+                body.volume.set(p, m);
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+            body.revision += 1;
+            body.dirty.push((lo, hi));
+        }
+    }
+
+    /// The darker twin of a material (created on first use).
+    fn burnt(&mut self, id: u8) -> u8 {
+        let Some(m) = self.palette.get(id).cloned() else { return id };
+        if m.name.ends_with("#burnt") || m.emissive > 0.0 {
+            return id;
+        }
+        let name = format!("{}#burnt", m.name);
+        if let Some(found) = self.palette.find(&name) {
+            return found;
+        }
+        if self.palette.materials().len() >= 255 {
+            return id;
+        }
+        let [r, g, b] = m.rgb8();
+        let dark = |v: u8, k: f32| ((v as f32 * k) as u8).max(8);
+        let color = format!("#{:02x}{:02x}{:02x}", dark(r, 0.22), dark(g, 0.2), dark(b, 0.19));
+        self.palette.add(crate::material::Material { name, color, roughness: 0.95, metallic: m.metallic * 0.4, ..m })
+    }
+
+    /// True if `p` is under the water surface.
+    pub fn in_water(&self, p: Vec3) -> bool {
+        self.water.as_ref().is_some_and(|w| p.y < w.level && w.covers(p.x, p.z))
+    }
+
+    /// Where a ray meets the water surface, if it does within `max_distance`.
+    pub fn water_hit(&self, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<Vec3> {
+        let w = self.water.as_ref()?;
+        let dir = dir.normalize_or_zero();
+        if dir.y.abs() < 1e-5 {
+            return None;
+        }
+        let t = (w.level - origin.y) / dir.y;
+        let p = origin + dir * t;
+        (t > 0.0 && t <= max_distance && w.covers(p.x, p.z)).then_some(p)
+    }
+
+    /// Lifts dynamic bodies that are under water, in proportion to how much of them is
+    /// submerged, and slows them down. Bodies denser than water still sink, just slower.
+    fn buoyancy(&mut self, dt: f32) {
+        let Some(water) = self.water.clone() else { return };
+        let vs = self.voxel_size;
+        let mut pushes = Vec::new();
+        let mut splashes = Vec::new();
+        let boxes: Vec<(BodyId, Vec3, Vec3)> = self.bodies.iter().filter(|(_, b)| b.dynamic && b.phys.is_some()).map(|(&id, b)| {
+            let (lo, hi) = self.world_box(b);
+            (id, lo, hi)
+        }).collect();
+        for (id, lo, hi) in boxes {
+            let body = self.bodies.get_mut(&id).expect("listed above");
+            let Some(phys) = body.phys else { continue };
+            let mid = (lo + hi) * 0.5;
+            let wet = lo.y < water.level && water.covers(mid.x, mid.z);
+            if wet && !body.wet {
+                let fall = -self.physics.velocity(phys).0.y;
+                if fall > 1.0 {
+                    let size = (hi - lo).length();
+                    splashes.push((Vec3::new(mid.x, water.level, mid.z), size, fall));
+                }
+            }
+            body.wet = wet;
+            if !wet {
+                continue;
+            }
+            let submerged = ((water.level - lo.y) / (hi.y - lo.y).max(1e-3)).clamp(0.0, 1.0);
+            let volume = body.voxels as f32 * vs * vs * vs;
+            let lift = 1000.0 * 9.81 * volume * submerged * dt;
+            // Push at the centre of the submerged part, so floating bodies right themselves.
+            let centre = Vec3::new(mid.x, lo.y + (water.level - lo.y).min(hi.y - lo.y) * 0.5, mid.z);
+            pushes.push((phys, lift, centre, submerged));
+        }
+        for (at, size, fall) in splashes {
+            let count = (size * fall * 6.0).clamp(8.0, 120.0) as u32;
+            self.particles.emit_scaled(crate::particles::Preset::Splash, at, Vec3::Y, count, (size * 0.6).clamp(0.5, 2.5));
+        }
+        for (phys, lift, centre, submerged) in pushes {
+            self.physics.apply_impulse_at(phys, Vec3::Y * lift, centre);
+            let (lin, ang) = self.physics.velocity(phys);
+            let damp = (-dt * 1.8 * submerged).exp();
+            self.physics.set_velocity(phys, Vec3::new(lin.x * damp, lin.y * (-dt * 2.5 * submerged).exp(), lin.z * damp), ang * damp);
+        }
+    }
+
+    /// Advances physics by `dt` seconds and syncs body transforms.
+    pub fn step(&mut self, dt: f32) {
+        self.buoyancy(dt);
+        {
+            let (occ, water) = (&self.occupancy, &self.water);
+            self.particles.update(
+                dt,
+                |p| occ.solid_at(p),
+                |p| water.as_ref().is_some_and(|w| p.y < w.level && w.covers(p.x, p.z)),
+            );
+        }
+        self.physics.step(dt);
+        let mut dead = Vec::new();
+        for (&id, body) in self.bodies.iter_mut().filter(|(_, b)| b.dynamic) {
+            let Some(phys) = body.phys else { continue };
+            let (pos, rot, asleep) = self.physics.pose(phys);
+            if !asleep && (pos != body.pos || rot != body.rot) {
+                body.pos = pos;
+                body.rot = rot;
+                body.moved = true;
+            }
+            if pos.y < self.kill_y {
+                dead.push(id);
+            }
+        }
+        for id in dead {
+            self.remove_body(id);
+        }
+    }
+
+    /// Brings the occupancy grid up to date with every change since the last call.
+    /// The renderer calls this once per frame; gameplay code does not need to.
+    pub fn refresh_occupancy(&mut self) {
+        let vs = self.voxel_size;
+        let mut dirty: Vec<CellBox> = Vec::new();
+
+        // 1. Rebuild the static layer where static bodies changed.
+        for (lo, hi) in std::mem::take(&mut self.static_dirty) {
+            let Some(cells) = self.occupancy.world_cells(lo, hi) else { continue };
+            self.occupancy.clear_static(cells);
+            for body in self.bodies.values().filter(|b| !b.dynamic) {
+                if let Some(bc) = self.occupancy.body_cells(&body.volume, body.pos, body.rot, vs) {
+                    if let Some(clip) = intersect(bc, cells) {
+                        self.occupancy.stamp_static(&body.volume, body.pos, body.rot, vs, clip);
+                    }
+                }
+            }
+            dirty.push(cells);
+        }
+
+        // 2. Collect where dynamic bodies were and where they are now.
+        dirty.append(&mut self.ghost_stamps);
+        for body in self.bodies.values_mut().filter(|b| b.dynamic && b.shadow && b.moved) {
+            dirty.extend(body.last_stamp);
+            body.last_stamp = self.occupancy.body_cells(&body.volume, body.pos, body.rot, vs);
+            dirty.extend(body.last_stamp);
+            body.moved = false;
+        }
+        if dirty.is_empty() {
+            return;
+        }
+        // Many small boxes cost more to track than one big one.
+        if dirty.len() > 48 {
+            let all = dirty.iter().fold(dirty[0], |a, b| (a.0.min(b.0), a.1.max(b.1)));
+            dirty = vec![all];
+        }
+
+        // 3. Reset those regions to static-only, then stamp dynamic bodies back in.
+        for &cells in &dirty {
+            self.occupancy.restore_static(cells);
+        }
+        for body in self.bodies.values().filter(|b| b.dynamic && b.shadow) {
+            let Some(bc) = body.last_stamp else { continue };
+            for &cells in &dirty {
+                if let Some(clip) = intersect(bc, cells) {
+                    self.occupancy.stamp_dynamic(&body.volume, body.pos, body.rot, vs, clip);
+                }
+            }
+        }
+        for cells in dirty {
+            self.occupancy.finish(cells);
+        }
+    }
+}
+
+/// Cheap repeatable noise in 0..1 for a voxel position.
+fn noise(p: IVec3) -> f32 {
+    let mut h = (p.x as u32).wrapping_mul(0x8da6_b343) ^ (p.y as u32).wrapping_mul(0xd816_3841) ^ (p.z as u32).wrapping_mul(0xcb1a_b31f);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    (h & 0xffffff) as f32 / 0x1000000 as f32
+}
+
+fn intersect(a: CellBox, b: CellBox) -> Option<CellBox> {
+    let lo = a.0.max(b.0);
+    let hi = a.1.min(b.1);
+    lo.cmple(hi).all().then_some((lo, hi))
+}

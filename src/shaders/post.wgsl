@@ -1,0 +1,173 @@
+// Final pass: lens and film effects, exposure, tone mapping, colour grading and the
+// art-style knobs from `Style`. Reads the anti-aliased HDR image.
+
+@group(1) @binding(0) var t_hdr: texture_2d<f32>;
+@group(1) @binding(1) var t_bloom: texture_2d<f32>;
+@group(1) @binding(2) var t_bloom_low: texture_2d<f32>;
+@group(1) @binding(3) var t_ana: texture_2d<f32>;
+@group(1) @binding(4) var t_exposure: texture_2d<f32>;
+
+const BLOOM_LEVELS = 6.0;
+const ANA_LEVELS = 5.0;
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+    return fullscreen(vi);
+}
+
+fn aces(x: vec3f) -> vec3f {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+}
+
+fn agx_curve(x: vec3f) -> vec3f {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+}
+
+fn agx(c: vec3f) -> vec3f {
+    let inset = mat3x3f(
+        vec3f(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
+        vec3f(0.0784335999999992, 0.878468636469772, 0.0784336),
+        vec3f(0.0792237451477643, 0.0791661274605434, 0.879142973793104),
+    );
+    let outset = mat3x3f(
+        vec3f(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
+        vec3f(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
+        vec3f(-0.0990297440797205, -0.0989611768448433, 1.15107367264116),
+    );
+    let min_ev = -12.47393;
+    let max_ev = 4.026069;
+    var v = inset * c;
+    v = clamp(log2(max(v, vec3f(1e-10))), vec3f(min_ev), vec3f(max_ev));
+    v = (v - min_ev) / (max_ev - min_ev);
+    v = agx_curve(v);
+    v = outset * v;
+    return pow(clamp(v, vec3f(0.0), vec3f(1.0)), vec3f(2.2));
+}
+
+// The anti-aliased image at a position in its own pixels (bilinear, so it also upscales
+// when `render_scale` < 1).
+fn hdr(px: vec2f) -> vec3f {
+    return textureSampleLevel(t_hdr, lin, px * g.screen.zw, 0.0).rgb;
+}
+
+// 16 taps on a spiral around a pixel.
+fn disc_blur(center: vec2f, radius: f32, rot: f32) -> vec3f {
+    var sum = vec3f(0.0);
+    for (var i = 0; i < 16; i++) {
+        let r = sqrt((f32(i) + 0.5) / 16.0) * radius;
+        let a = f32(i) * 2.3999632 + rot;
+        sum += hdr(center + vec2f(cos(a), sin(a)) * r);
+    }
+    return sum / 16.0;
+}
+
+// Ghost images of bright lights mirrored through the centre, plus a faint halo ring.
+fn lens_flare(uv: vec2f, exposure: f32) -> vec3f {
+    // Only lights far brighter than what the exposure shows make ghosts.
+    let threshold = 6.0 / max(exposure, 1e-3);
+    let flip = vec2f(1.0) - uv;
+    let ghost_step = (vec2f(0.5) - flip) * 0.42;
+    var sum = vec3f(0.0);
+    for (var i = 0; i < 5; i++) {
+        let p = fract(flip + ghost_step * f32(i));
+        let w = pow(1.0 - clamp(length(vec2f(0.5) - p) / 0.7071, 0.0, 1.0), 8.0);
+        let tint = vec3f(0.5 + 0.4 * sin(f32(i) * 1.7), 0.55 + 0.35 * sin(f32(i) * 2.3 + 1.0), 0.9) * 0.45;
+        sum += max(textureSampleLevel(t_bloom_low, lin, p, 0.0).rgb - vec3f(threshold), vec3f(0.0)) * w * tint;
+    }
+    let to_center = vec2f(0.5) - flip;
+    let halo_p = flip + normalize(to_center + vec2f(1e-5)) * 0.45;
+    let hw = pow(1.0 - clamp(abs(length(vec2f(0.5) - halo_p) - 0.45) / 0.45, 0.0, 1.0), 5.0);
+    sum += max(textureSampleLevel(t_bloom_low, lin, halo_p, 0.0).rgb - vec3f(threshold), vec3f(0.0)) * hw * vec3f(0.7, 0.8, 1.0);
+    return sum;
+}
+
+@fragment
+fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
+    let uv = frag.xy * g.output.zw;
+    let ip = uv * g.screen.xy; // the same spot in the (possibly smaller) render
+    let rot = hash13(vec3f(frag.xy, 3.0)) * 6.2831853;
+
+    // Chromatic aberration: red and blue land slightly apart towards the edges.
+    var color: vec3f;
+    let ca = g.style_d.z;
+    if ca > 0.0 {
+        let off = (uv - 0.5) * ca * 0.012 * length(uv - 0.5) * g.screen.xy;
+        color = vec3f(hdr(ip - off).r, hdr(ip).g, hdr(ip + off).b);
+    } else {
+        color = hdr(ip);
+    }
+
+    // Tilt shift: the further from the horizontal focus band, the blurrier.
+    let blur = smoothstep(0.24, 0.5, abs(uv.y - 0.5)) * g.style_c.y;
+    if blur > 0.02 {
+        color = disc_blur(ip, blur * 0.011 * g.screen.y, rot);
+    } else if g.style_d.w > 0.0 {
+        // Sharpen against the four neighbours, never past their range (no halos).
+        let a = hdr(ip + vec2f(1.0, 0.0));
+        let b = hdr(ip - vec2f(1.0, 0.0));
+        let c = hdr(ip + vec2f(0.0, 1.0));
+        let d = hdr(ip - vec2f(0.0, 1.0));
+        let lo = min(min(a, b), min(min(c, d), color));
+        let hi = max(max(a, b), max(max(c, d), color));
+        color = clamp(color + (color - (a + b + c + d) * 0.25) * g.style_d.w * 1.5, lo, hi);
+    }
+
+    let bloom = textureSampleLevel(t_bloom, lin, uv, 0.0).rgb / BLOOM_LEVELS;
+    color = mix(color, bloom, clamp(g.style_c.z * 0.12, 0.0, 1.0));
+    if g.style_d.x > 0.0 {
+        color += textureSampleLevel(t_ana, lin, uv, 0.0).rgb / ANA_LEVELS * g.anamorphic_color.rgb * g.style_d.x;
+    }
+    let auto_e = textureLoad(t_exposure, vec2i(0), 0).r;
+    let exposure = g.style_b.z * mix(1.0, auto_e, g.style_e.x);
+    if g.style_d.y > 0.0 {
+        color += lens_flare(uv, exposure) * g.style_d.y * 0.08;
+    }
+    color *= exposure;
+
+    if g.style_e.y > 0.5 {
+        color = agx(color);
+    } else {
+        color = aces(color);
+    }
+
+    // Ink outlines (worked out in composite.wgsl), multiplying the tone-mapped colour.
+    let ink = textureSampleLevel(t_hdr, lin, uv, 0.0).a;
+    if ink > 0.0 {
+        color *= mix(vec3f(1.0), g.outline_color.rgb, clamp(ink * 1.5, 0.0, 1.0));
+    }
+
+    // Contrast around middle grey, then saturation.
+    color = 0.18 * pow(max(color, vec3f(0.0)) / 0.18, vec3f(g.style_b.w));
+    let l = luma(color);
+    color = max(mix(vec3f(l), color, g.style_a.z), vec3f(0.0));
+
+    if g.style_a.y >= 2.0 {
+        // Quantise in display space so the steps look even.
+        let levels = g.style_a.y;
+        let disp = pow(color, vec3f(1.0 / 2.2));
+        color = pow(floor(disp * levels + 0.5) / levels, vec3f(2.2));
+    }
+
+    color *= 1.0 - g.style_a.w * smoothstep(0.25, 0.9, length(uv - 0.5) * 1.2);
+
+    // Film grain: strongest in the mid-tones, different every frame.
+    if g.style_c.w > 0.0 {
+        let n = hash13(vec3f(frag.xy, g.frame.z % 97.0)) + hash13(vec3f(frag.xy + 31.0, g.frame.z % 89.0)) - 1.0;
+        let mid = 1.0 - abs(luma(color) * 2.0 - 1.0);
+        color *= 1.0 + n * 0.1 * g.style_c.w * (0.4 + mid);
+    }
+
+    // Crosshair: a light dot with a dark ring so it reads on any background.
+    let ch = g.style_e.w;
+    if ch > 0.0 {
+        let d = length(frag.xy - g.output.xy * 0.5);
+        color = mix(color, vec3f(0.05), smoothstep(ch + 2.0, ch + 1.0, d) * 0.8);
+        color = mix(color, vec3f(1.0), smoothstep(ch + 0.5, ch - 0.5, d));
+    }
+
+    // A little dither hides banding in the sky.
+    color += (hash13(vec3f(frag.xy, g.frame.z % 61.0)) - 0.5) / 255.0;
+    return vec4f(color, 1.0);
+}

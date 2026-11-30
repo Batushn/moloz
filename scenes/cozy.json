@@ -1,0 +1,215 @@
+{
+  "voxel_size": 0.1,
+  "bounds": { "origin": [-12.8, -1.6, -12.8], "size": [256, 96, 256] },
+  "camera": { "pos": [10.5, 7.2, 12.5], "yaw": 40, "pitch": -24, "fov": 38 },
+  "environment": {
+    "sun_dir": [-0.62, -0.5, -0.45],
+    "sun_color": "#ffd6a0",
+    "sun_intensity": 2.3,
+    "sun_softness": 0.045,
+    "shadow_samples": 8,
+    "sky_zenith": "#8fb8e8",
+    "sky_horizon": "#ffd9c0",
+    "ground": "#f7cdb6",
+    "ambient_intensity": 0.72,
+    "ao_strength": 0.9,
+    "fog_density": 0.004
+  },
+  "style": {
+    "outline": 0.6,
+    "outline_color": "#8a5a4a",
+    "posterize": 0,
+    "saturation": 1.2,
+    "vignette": 0.35,
+    "voxel_jitter": 0.07,
+    "grid": 0,
+    "exposure": 1.0,
+    "bevel": 0.26,
+    "shadow_tint": "#b4a4ec",
+    "tilt_shift": 0.8,
+    "bloom": 0.5,
+    "grain": 0.6
+  },
+  "materials": [
+    { "name": "ball", "color": "#f2a65a", "strength": 3, "density": 900 },
+    { "name": "bedrock", "color": "#8c7b74", "strength": 100, "density": 3000 },
+    { "name": "soil", "color": "#b98a66", "strength": 1, "density": 1500 },
+    { "name": "soil_dark", "color": "#a37655", "strength": 1, "density": 1500 },
+    { "name": "grass", "color": "#a8d08a", "strength": 1, "density": 1200 },
+    { "name": "grass_light", "color": "#bcdc98", "strength": 1, "density": 1200 },
+    { "name": "stone", "color": "#d6cfc4", "strength": 2, "density": 2400 },
+    { "name": "stone_dark", "color": "#bdb4aa", "strength": 2, "density": 2400 },
+    { "name": "water", "color": "#9fd8e6", "strength": 100, "density": 1000 },
+    { "name": "water_light", "color": "#bfe8ef", "strength": 100, "density": 1000 },
+    { "name": "plaster", "color": "#fbeed8", "strength": 1, "density": 1100 },
+    { "name": "plaster_warm", "color": "#f6e2c4", "strength": 1, "density": 1100 },
+    { "name": "timber", "color": "#8f6a58", "strength": 1, "density": 700 },
+    { "name": "wood", "color": "#cfa585", "strength": 1, "density": 600 },
+    { "name": "wood_dark", "color": "#b58a70", "strength": 1, "density": 600 },
+    { "name": "roof", "color": "#e58f7b", "strength": 1, "density": 900 },
+    { "name": "roof_dark", "color": "#d47a6a", "strength": 1, "density": 900 },
+    { "name": "door", "color": "#6fa8a0", "strength": 1, "density": 700 },
+    { "name": "window", "color": "#ffe3a3", "emissive": 1.6, "strength": 0.5, "density": 400 },
+    { "name": "lamp", "color": "#ffd58a", "emissive": 5, "strength": 1, "density": 400 },
+    { "name": "blossom", "color": "#f7b9cf", "strength": 0.5, "density": 150 },
+    { "name": "blossom_light", "color": "#fcd6e2", "strength": 0.5, "density": 150 },
+    { "name": "leaf", "color": "#8cc79a", "strength": 0.5, "density": 150 },
+    { "name": "leaf_light", "color": "#a9d9ac", "strength": 0.5, "density": 150 },
+    { "name": "flower_pink", "color": "#f59ab5", "strength": 0.5, "density": 100 },
+    { "name": "flower_white", "color": "#fff6ea", "strength": 0.5, "density": 100 },
+    { "name": "flower_yellow", "color": "#ffd166", "strength": 0.5, "density": 100 },
+    { "name": "mushroom", "color": "#ee7b6c", "strength": 0.5, "density": 200 },
+    { "name": "pumpkin", "color": "#f2a65a", "strength": 1, "density": 500 },
+    { "name": "pumpkin_dark", "color": "#e08d45", "strength": 1, "density": 500 }
+  ],
+  "bodies": [
+    {
+      "name": "ground", "pos": [-9, -1.0, -9], "size": [180, 12, 180],
+      "shapes": [
+        { "type": "cylinder", "base": [90, 0, 90], "radius": 88, "height": 2, "material": "bedrock" },
+        { "type": "cylinder", "base": [90, 2, 90], "radius": 88, "height": 6, "material": "soil", "pattern": { "type": "noise", "alt": "soil_dark", "amount": 0.3 } },
+        { "type": "cylinder", "base": [90, 8, 90], "radius": 88, "height": 2, "material": "grass", "pattern": { "type": "noise", "alt": "grass_light", "amount": 0.4 } },
+        { "type": "cylinder", "base": [90, 10, 90], "radius": 80, "height": 1, "material": "empty", "pattern": { "type": "noise", "alt": "flower_white", "amount": 0.012 } },
+        { "type": "box", "min": [20, 10, 110], "max": [70, 10, 160], "material": "empty", "pattern": { "type": "noise", "alt": "flower_pink", "amount": 0.06 } },
+        { "type": "box", "min": [120, 10, 20], "max": [165, 10, 60], "material": "empty", "pattern": { "type": "noise", "alt": "flower_yellow", "amount": 0.06 } },
+        { "type": "box", "min": [84, 8, 107], "max": [95, 10, 170], "material": "empty" },
+        { "type": "box", "min": [84, 8, 107], "max": [95, 9, 170], "material": "stone", "pattern": { "type": "checker", "alt": "stone_dark", "size": 4 } },
+        { "type": "cylinder", "base": [138, 8, 128], "radius": 20, "height": 3, "material": "empty" },
+        { "type": "cylinder", "base": [138, 7, 128], "radius": 20, "height": 2, "material": "water", "pattern": { "type": "noise", "alt": "water_light", "amount": 0.2 } },
+        { "type": "cylinder", "base": [138, 8, 128], "radius": 22, "height": 2, "material": "stone", "pattern": { "type": "noise", "alt": "stone_dark", "amount": 0.4 } },
+        { "type": "cylinder", "base": [138, 8, 128], "radius": 19, "height": 3, "material": "empty" },
+        { "type": "cylinder", "base": [138, 8, 128], "radius": 19, "height": 1, "material": "water", "pattern": { "type": "noise", "alt": "water_light", "amount": 0.2 } }
+      ]
+    },
+    {
+      "name": "cottage", "pos": [-3.6, 0, -4], "size": [56, 60, 46],
+      "shapes": [
+        { "type": "box", "min": [0, 0, 2], "max": [55, 3, 43], "material": "stone", "pattern": { "type": "bricks", "alt": "stone_dark", "width": 7, "height": 4 } },
+        { "type": "box", "min": [1, 4, 3], "max": [54, 29, 42], "material": "plaster", "pattern": { "type": "noise", "alt": "plaster_warm", "amount": 0.25 } },
+        { "type": "box", "min": [3, 1, 5], "max": [52, 29, 40], "material": "empty" },
+        { "type": "box", "min": [3, 0, 5], "max": [52, 0, 40], "material": "wood", "pattern": { "type": "checker", "alt": "wood_dark", "size": 4 } },
+        { "type": "box", "min": [0, 4, 2], "max": [2, 29, 4], "material": "timber" },
+        { "type": "box", "min": [53, 4, 2], "max": [55, 29, 4], "material": "timber" },
+        { "type": "box", "min": [0, 4, 41], "max": [2, 29, 43], "material": "timber" },
+        { "type": "box", "min": [53, 4, 41], "max": [55, 29, 43], "material": "timber" },
+        { "type": "box", "min": [0, 16, 41], "max": [55, 17, 43], "material": "timber" },
+        { "type": "box", "min": [53, 16, 2], "max": [55, 17, 43], "material": "timber" },
+        { "type": "box", "min": [0, 16, 2], "max": [2, 17, 43], "material": "timber" },
+        { "type": "box", "min": [0, 16, 2], "max": [55, 17, 4], "material": "timber" },
+        { "type": "box", "min": [22, 4, 41], "max": [33, 23, 43], "material": "timber" },
+        { "type": "box", "min": [24, 4, 41], "max": [31, 21, 43], "material": "empty" },
+        { "type": "box", "min": [24, 4, 41], "max": [31, 21, 41], "material": "door" },
+        { "type": "box", "min": [29, 12, 42], "max": [30, 13, 42], "material": "lamp" },
+        { "type": "box", "min": [6, 8, 41], "max": [17, 14, 43], "material": "timber" },
+        { "type": "box", "min": [7, 9, 41], "max": [16, 13, 43], "material": "window" },
+        { "type": "box", "min": [38, 8, 41], "max": [49, 14, 43], "material": "timber" },
+        { "type": "box", "min": [39, 9, 41], "max": [48, 13, 43], "material": "window" },
+        { "type": "box", "min": [53, 8, 14], "max": [55, 14, 31], "material": "timber" },
+        { "type": "box", "min": [53, 9, 15], "max": [55, 13, 30], "material": "window" },
+        { "type": "box", "min": [53, 20, 18], "max": [55, 26, 27], "material": "timber" },
+        { "type": "box", "min": [53, 21, 19], "max": [55, 25, 26], "material": "window" },
+        { "type": "box", "min": [0, 30, 3], "max": [55, 32, 42], "material": "plaster" },
+        { "type": "box", "min": [0, 33, 6], "max": [55, 35, 39], "material": "plaster" },
+        { "type": "box", "min": [0, 36, 9], "max": [55, 38, 36], "material": "plaster" },
+        { "type": "box", "min": [0, 39, 12], "max": [55, 41, 33], "material": "plaster" },
+        { "type": "box", "min": [0, 42, 15], "max": [55, 44, 30], "material": "plaster" },
+        { "type": "box", "min": [0, 30, 0], "max": [55, 32, 5], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 30, 40], "max": [55, 32, 45], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 33, 3], "max": [55, 35, 8], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 33, 37], "max": [55, 35, 42], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 36, 6], "max": [55, 38, 11], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 36, 34], "max": [55, 38, 39], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 39, 9], "max": [55, 41, 14], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 39, 31], "max": [55, 41, 36], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 42, 12], "max": [55, 44, 17], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 42, 28], "max": [55, 44, 33], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 45, 15], "max": [55, 47, 30], "material": "roof", "pattern": { "type": "bricks", "alt": "roof_dark", "width": 5, "height": 3 } },
+        { "type": "box", "min": [0, 48, 19], "max": [55, 49, 26], "material": "roof_dark" },
+        { "type": "box", "min": [38, 40, 20], "max": [44, 56, 26], "material": "stone", "pattern": { "type": "bricks", "alt": "stone_dark", "width": 4, "height": 3 } },
+        { "type": "box", "min": [37, 57, 19], "max": [45, 58, 27], "material": "stone_dark" }
+      ]
+    },
+    {
+      "name": "cherry tree", "pos": [3.4, 0, -6.5], "size": [48, 62, 48],
+      "shapes": [
+        { "type": "cylinder", "base": [24, 0, 24], "radius": 3.0, "height": 28, "material": "timber", "pattern": { "type": "noise", "alt": "wood_dark", "amount": 0.3 } },
+        { "type": "sphere", "center": [24, 40, 24], "radius": 17, "material": "blossom", "pattern": { "type": "noise", "alt": "blossom_light", "amount": 0.45 } },
+        { "type": "sphere", "center": [13, 33, 28], "radius": 10, "material": "blossom_light", "pattern": { "type": "noise", "alt": "blossom", "amount": 0.4 } },
+        { "type": "sphere", "center": [34, 34, 16], "radius": 11, "material": "blossom", "pattern": { "type": "noise", "alt": "blossom_light", "amount": 0.45 } }
+      ]
+    },
+    {
+      "name": "small tree", "pos": [-7.6, 0, 2.6], "size": [32, 44, 32],
+      "shapes": [
+        { "type": "cylinder", "base": [16, 0, 16], "radius": 2.2, "height": 20, "material": "timber" },
+        { "type": "sphere", "center": [16, 29, 16], "radius": 12, "material": "leaf", "pattern": { "type": "noise", "alt": "leaf_light", "amount": 0.45 } },
+        { "type": "sphere", "center": [22, 24, 20], "radius": 7, "material": "leaf_light", "pattern": { "type": "noise", "alt": "leaf", "amount": 0.4 } }
+      ]
+    },
+    {
+      "name": "bush", "pos": [-5.6, 0, 0.9], "size": [16, 12, 16],
+      "shapes": [
+        { "type": "sphere", "center": [8, 4, 8], "radius": 7.5, "material": "leaf", "pattern": { "type": "noise", "alt": "flower_pink", "amount": 0.12 } }
+      ]
+    },
+    {
+      "name": "bush", "pos": [1.4, 0, 0.9], "size": [14, 10, 14],
+      "shapes": [
+        { "type": "sphere", "center": [7, 3, 7], "radius": 6.5, "material": "leaf_light", "pattern": { "type": "noise", "alt": "flower_white", "amount": 0.12 } }
+      ]
+    },
+    {
+      "name": "lantern", "pos": [0.9, 0, 3.6], "size": [6, 26, 6],
+      "shapes": [
+        { "type": "box", "min": [2, 0, 2], "max": [3, 17, 3], "material": "timber" },
+        { "type": "box", "min": [0, 18, 0], "max": [5, 18, 5], "material": "timber" },
+        { "type": "box", "min": [1, 19, 1], "max": [4, 22, 4], "material": "lamp" },
+        { "type": "box", "min": [0, 23, 0], "max": [5, 23, 5], "material": "timber" },
+        { "type": "box", "min": [2, 24, 2], "max": [3, 25, 3], "material": "timber" }
+      ]
+    },
+    {
+      "name": "fence", "pos": [-8, 0, 5.6], "size": [68, 10, 2],
+      "shapes": [
+        { "type": "box", "min": [0, 3, 0], "max": [67, 4, 0], "material": "wood" },
+        { "type": "box", "min": [0, 7, 0], "max": [67, 8, 0], "material": "wood" },
+        { "type": "box", "min": [0, 0, 0], "max": [1, 9, 1], "material": "wood_dark" },
+        { "type": "box", "min": [16, 0, 0], "max": [17, 9, 1], "material": "wood_dark" },
+        { "type": "box", "min": [33, 0, 0], "max": [34, 9, 1], "material": "wood_dark" },
+        { "type": "box", "min": [50, 0, 0], "max": [51, 9, 1], "material": "wood_dark" },
+        { "type": "box", "min": [66, 0, 0], "max": [67, 9, 1], "material": "wood_dark" }
+      ]
+    },
+    {
+      "name": "mushroom", "pos": [2.6, 0, 5.0], "size": [9, 9, 9],
+      "shapes": [
+        { "type": "cylinder", "base": [4.5, 0, 4.5], "radius": 1.6, "height": 4, "material": "flower_white" },
+        { "type": "sphere", "center": [4.5, 3, 4.5], "radius": 4.6, "material": "mushroom", "pattern": { "type": "noise", "alt": "flower_white", "amount": 0.14 } },
+        { "type": "box", "min": [0, 0, 0], "max": [8, 3, 8], "material": "empty" },
+        { "type": "cylinder", "base": [4.5, 0, 4.5], "radius": 1.6, "height": 4, "material": "flower_white" }
+      ]
+    },
+    {
+      "name": "mushroom", "pos": [3.5, 0, 5.7], "size": [7, 7, 7],
+      "shapes": [
+        { "type": "sphere", "center": [3.5, 2, 3.5], "radius": 3.6, "material": "mushroom", "pattern": { "type": "noise", "alt": "flower_white", "amount": 0.14 } },
+        { "type": "box", "min": [0, 0, 0], "max": [6, 2, 6], "material": "empty" },
+        { "type": "cylinder", "base": [3.5, 0, 3.5], "radius": 1.2, "height": 3, "material": "flower_white" }
+      ]
+    },
+    {
+      "name": "pumpkin", "pos": [-1.9, 0.02, 1.2], "rot": [0, 15, 0], "dynamic": true, "size": [9, 8, 9],
+      "shapes": [
+        { "type": "sphere", "center": [4.5, 3.5, 4.5], "radius": 4.3, "material": "pumpkin", "pattern": { "type": "checker", "alt": "pumpkin_dark", "size": 2 } },
+        { "type": "box", "min": [4, 7, 4], "max": [4, 7, 4], "material": "leaf" }
+      ]
+    },
+    {
+      "name": "pumpkin", "pos": [-2.9, 0.02, 1.7], "rot": [0, -30, 0], "dynamic": true, "size": [7, 6, 7],
+      "shapes": [
+        { "type": "sphere", "center": [3.5, 2.5, 3.5], "radius": 3.3, "material": "pumpkin_dark", "pattern": { "type": "checker", "alt": "pumpkin", "size": 2 } },
+        { "type": "box", "min": [3, 5, 3], "max": [3, 5, 3], "material": "leaf" }
+      ]
+    }
+  ]
+}

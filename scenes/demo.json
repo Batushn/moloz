@@ -1,0 +1,112 @@
+{
+  "voxel_size": 0.1,
+  "bounds": { "origin": [-19.2, -1.6, -19.2], "size": [384, 128, 384] },
+  "camera": { "pos": [7.5, 4.2, 11.0], "yaw": 33, "pitch": -14, "fov": 65 },
+  "environment": {
+    "sun_dir": [-0.5, -0.75, -0.42],
+    "sun_color": "#ffe9c4",
+    "sun_intensity": 3.4,
+    "sun_softness": 0.025,
+    "shadow_samples": 6,
+    "sky_zenith": "#3d74d6",
+    "sky_horizon": "#c9def0",
+    "ground": "#7a6f5d",
+    "ambient_intensity": 0.95,
+    "ao_strength": 0.9,
+    "fog_density": 0.008
+  },
+  "style": {
+    "outline": 0.55,
+    "outline_color": "#241a2e",
+    "posterize": 0,
+    "saturation": 1.15,
+    "vignette": 0.3,
+    "voxel_jitter": 0.1,
+    "grid": 0.14,
+    "exposure": 1.0
+  },
+  "materials": [
+    { "name": "ball", "color": "#e8483c", "strength": 3, "density": 2500 },
+    { "name": "grass", "color": "#6fae4a", "strength": 1, "density": 1200 },
+    { "name": "grass_dark", "color": "#5c9a3f", "strength": 1, "density": 1200 },
+    { "name": "dirt", "color": "#7b5a3c", "strength": 1, "density": 1500 },
+    { "name": "stone", "color": "#8d8f98", "strength": 2, "density": 2400 },
+    { "name": "brick", "color": "#b5533c", "strength": 1, "density": 1800 },
+    { "name": "mortar", "color": "#d8cdbb", "strength": 1, "density": 1800 },
+    { "name": "plaster", "color": "#efe3c8", "strength": 1, "density": 1100 },
+    { "name": "wood", "color": "#a9743f", "strength": 1, "density": 600 },
+    { "name": "wood_dark", "color": "#7d5230", "strength": 1, "density": 600 },
+    { "name": "roof", "color": "#3f6f8f", "strength": 1, "density": 900 },
+    { "name": "glass", "color": "#a8dcec", "strength": 0.5, "density": 400 },
+    { "name": "lamp", "color": "#ffd27a", "emissive": 4, "strength": 1, "density": 400 },
+    { "name": "leaves", "color": "#3f9a55", "strength": 0.5, "density": 200 },
+    { "name": "leaves_light", "color": "#62b85f", "strength": 0.5, "density": 200 },
+    { "name": "bedrock", "color": "#55565e", "strength": 100, "density": 3000 }
+  ],
+  "bodies": [
+    {
+      "name": "ground", "pos": [-16, -1.2, -16], "size": [320, 12, 320],
+      "shapes": [
+        { "type": "box", "min": [0, 0, 0], "max": [319, 1, 319], "material": "bedrock" },
+        { "type": "box", "min": [0, 2, 0], "max": [319, 9, 319], "material": "dirt", "pattern": { "type": "noise", "alt": "stone", "amount": 0.08 } },
+        { "type": "box", "min": [0, 10, 0], "max": [319, 11, 319], "material": "grass", "pattern": { "type": "noise", "alt": "grass_dark", "amount": 0.35 } },
+        { "type": "box", "min": [150, 10, 180], "max": [169, 11, 319], "material": "stone", "pattern": { "type": "checker", "alt": "mortar", "size": 5 } }
+      ]
+    },
+    {
+      "name": "house", "pos": [-3, 0, -4], "size": [60, 46, 50],
+      "shapes": [
+        { "type": "box", "min": [0, 0, 0], "max": [59, 1, 49], "material": "stone" },
+        { "type": "box", "min": [0, 2, 0], "max": [59, 29, 49], "material": "brick", "pattern": { "type": "bricks", "alt": "mortar", "width": 6, "height": 3 } },
+        { "type": "box", "min": [2, 2, 2], "max": [57, 29, 47], "material": "plaster" },
+        { "type": "box", "min": [3, 2, 3], "max": [56, 29, 46], "material": "empty" },
+        { "type": "box", "min": [3, 2, 3], "max": [56, 2, 46], "material": "wood", "pattern": { "type": "checker", "alt": "wood_dark", "size": 4 } },
+        { "type": "box", "min": [24, 3, 47], "max": [35, 22, 49], "material": "empty" },
+        { "type": "box", "min": [6, 12, 47], "max": [17, 21, 49], "material": "glass" },
+        { "type": "box", "min": [42, 12, 47], "max": [53, 21, 49], "material": "glass" },
+        { "type": "box", "min": [57, 12, 14], "max": [59, 21, 35], "material": "glass" },
+        { "type": "box", "min": [0, 12, 14], "max": [2, 21, 35], "material": "glass" },
+        { "type": "box", "min": [0, 30, 0], "max": [59, 31, 49], "material": "wood_dark" },
+        { "type": "box", "min": [0, 32, 2], "max": [59, 34, 47], "material": "roof" },
+        { "type": "box", "min": [0, 35, 6], "max": [59, 37, 43], "material": "roof" },
+        { "type": "box", "min": [0, 38, 10], "max": [59, 40, 39], "material": "roof" },
+        { "type": "box", "min": [0, 41, 15], "max": [59, 43, 34], "material": "roof" },
+        { "type": "box", "min": [0, 44, 20], "max": [59, 45, 29], "material": "roof" },
+        { "type": "box", "min": [28, 26, 23], "max": [31, 29, 26], "material": "lamp" }
+      ]
+    },
+    {
+      "name": "tree", "pos": [5.5, 0, 0.5], "size": [40, 60, 40],
+      "shapes": [
+        { "type": "cylinder", "base": [20, 0, 20], "radius": 3.2, "height": 30, "material": "wood_dark", "pattern": { "type": "noise", "alt": "wood", "amount": 0.3 } },
+        { "type": "sphere", "center": [20, 40, 20], "radius": 17, "material": "leaves", "pattern": { "type": "noise", "alt": "leaves_light", "amount": 0.4 } },
+        { "type": "sphere", "center": [12, 33, 24], "radius": 9, "material": "leaves_light", "pattern": { "type": "noise", "alt": "leaves", "amount": 0.4 } }
+      ]
+    },
+    {
+      "name": "wall", "pos": [-9, 0, 4], "size": [50, 18, 5],
+      "shapes": [
+        { "type": "box", "min": [0, 0, 0], "max": [49, 15, 4], "material": "brick", "pattern": { "type": "bricks", "alt": "mortar", "width": 6, "height": 3 } },
+        { "type": "box", "min": [0, 16, 0], "max": [49, 17, 4], "material": "stone" }
+      ]
+    },
+    {
+      "name": "crate", "pos": [3.6, 0.05, 4.5], "rot": [0, 20, 0], "dynamic": true, "size": [10, 10, 10],
+      "shapes": [
+        { "type": "box", "min": [0, 0, 0], "max": [9, 9, 9], "material": "wood_dark" },
+        { "type": "box", "min": [1, 1, 0], "max": [8, 8, 9], "material": "wood" },
+        { "type": "box", "min": [0, 1, 1], "max": [9, 8, 8], "material": "wood" },
+        { "type": "box", "min": [1, 0, 1], "max": [8, 9, 8], "material": "wood" }
+      ]
+    },
+    {
+      "name": "crate", "pos": [3.8, 1.3, 4.6], "rot": [0, -12, 0], "dynamic": true, "size": [8, 8, 8],
+      "shapes": [
+        { "type": "box", "min": [0, 0, 0], "max": [7, 7, 7], "material": "wood_dark" },
+        { "type": "box", "min": [1, 1, 0], "max": [6, 6, 7], "material": "wood" },
+        { "type": "box", "min": [0, 1, 1], "max": [7, 6, 6], "material": "wood" },
+        { "type": "box", "min": [1, 0, 1], "max": [6, 7, 6], "material": "wood" }
+      ]
+    }
+  ]
+}

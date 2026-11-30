@@ -1,0 +1,1569 @@
+//! The renderer. Per frame, in order (shader file in brackets):
+//!
+//! 1. **Bricks** (`bricks.wgsl`, compute): for bodies whose voxels changed, mark which
+//!    8×8×8 bricks hold anything, so rays skip empty ones.
+//! 2. **G-buffer** (`gbuffer.wgsl`): each body's bounding box is rasterised and its voxels
+//!    ray-marched. Writes colour + material id, normal, distance, depth.
+//! 3. **Lighting** (`lighting.wgsl`): PBR shading. Sun shadows and AO traced through the
+//!    world occupancy grid, point/spot lights, caustics under water.
+//! 4. **Reflect** (`reflect.wgsl` + `ssr.wgsl`): reflections on shiny surfaces.
+//! 5. **Water** (`water.wgsl`): the water surface, drawn over a copy of the scene it refracts.
+//! 6. **Volumetric** (`volumetric.wgsl`, half size): fog lit by the sun and lights.
+//! 7. **Composite** (`composite.wgsl`): outlines, haze, under-water murk, fog.
+//! 8. **Particles** (`particles.wgsl`): smoke, fire, sparks…
+//! 9. **TAA** (`taa.wgsl`): temporal anti-aliasing.
+//! 10. **Bloom, anamorphic streaks, auto exposure** (`bloom.wgsl`, `exposure.wgsl`).
+//! 11. **Post** (`post.wgsl`): lens effects, tone mapping, grading. Then the **UI** (`ui.wgsl`).
+//!
+//! GPU copies of bodies are kept in sync through `Body::dirty` / `Body::revision`.
+
+use crate::camera::Camera;
+use crate::gpu_timer::GpuTimer;
+use crate::light::MAX_LIGHTS;
+use crate::material::hex_to_linear;
+use crate::occupancy::LEVELS;
+use crate::ui::{Ui, UiVertex, ATLAS_SIZE};
+use crate::world::{BodyId, World};
+use bytemuck::{Pod, Zeroable};
+use glam::{IVec3, Mat4, UVec3, Vec2, Vec3};
+use std::collections::HashMap;
+use wgpu::util::DeviceExt;
+
+const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// More UI than this in one frame is silently dropped.
+const UI_MAX_VERTICES: usize = 60_000;
+const MAX_PARTICLES: usize = 40_000;
+const BLOOM_LEVELS: usize = 6;
+const ANA_LEVELS: usize = 5;
+const WATER_GRID: u32 = 256;
+const RIPPLE_SIZE: u32 = 256;
+const PUFF_SIZE: u32 = 256;
+
+/// Names of the GPU timer scopes, in the order passes run.
+pub const PASSES: &[&str] = &["bricks", "gbuffer", "lighting", "reflect", "water", "fog", "composite", "particles", "taa", "bloom", "post", "ui"];
+
+/// Must match `Globals` in shaders/common.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Globals {
+    view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
+    prev_view_proj: [[f32; 4]; 4],
+    cam_pos: [f32; 4],
+    screen: [f32; 4],
+    frame: [f32; 4],
+    misc: [f32; 4],
+    to_sun: [f32; 4],
+    sun_color: [f32; 4],
+    sky_zenith: [f32; 4],
+    sky_horizon: [f32; 4],
+    ground: [f32; 4],
+    occ_origin: [f32; 4],
+    occ_dims: [f32; 4],
+    fog: [f32; 4],
+    fog_color: [f32; 4],
+    water: [f32; 4],
+    water_area: [f32; 4],
+    water_deep: [f32; 4],
+    water_shallow: [f32; 4],
+    style_a: [f32; 4],
+    style_b: [f32; 4],
+    style_c: [f32; 4],
+    style_d: [f32; 4],
+    style_e: [f32; 4],
+    anamorphic_color: [f32; 4],
+    outline_color: [f32; 4],
+    shadow_tint: [f32; 4],
+    output: [f32; 4],
+}
+
+/// Must match `Light` in shaders/common.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LightGpu {
+    pos_range: [f32; 4],
+    color: [f32; 4],
+    dir_cone: [f32; 4],
+    extra: [f32; 4],
+}
+
+/// Must match `Inst` in shaders/particles.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ParticleGpu {
+    pos_size: [f32; 4],
+    vel_life: [f32; 4],
+    color: [f32; 4],
+    params: [f32; 4],
+}
+
+/// Must match `BodyU` in shaders/gbuffer.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BodyUniform {
+    model: [[f32; 4]; 4],
+    inv_model: [[f32; 4]; 4],
+    size: [f32; 4],
+    flags: [f32; 4],
+    prev_model: [[f32; 4]; 4],
+}
+
+struct GpuBody {
+    voxels: wgpu::Texture,
+    uniform: wgpu::Buffer,
+    first_brick: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    brick_bind: wgpu::BindGroup,
+    bricks_dims: UVec3,
+    revision: u32,
+    /// Model matrix used last frame, for motion vectors.
+    prev_model: Option<Mat4>,
+}
+
+/// Everything whose size follows the screen.
+struct Targets {
+    albedo: wgpu::TextureView,
+    normal: wgpu::TextureView,
+    dist: wgpu::TextureView,
+    motion: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    lit: wgpu::TextureView,
+    spec: wgpu::TextureView,
+    scene_a: wgpu::Texture,
+    scene_a_view: wgpu::TextureView,
+    scene_b: wgpu::Texture,
+    scene_b_view: wgpu::TextureView,
+    vol: wgpu::TextureView,
+    hist: [wgpu::TextureView; 2],
+    bloom: Vec<wgpu::TextureView>,
+    ana: Vec<wgpu::TextureView>,
+    lighting_bind: wgpu::BindGroup,
+    reflect_bind: wgpu::BindGroup,
+    water_bind: wgpu::BindGroup,
+    vol_bind: wgpu::BindGroup,
+    composite_bind: wgpu::BindGroup,
+    particles_bind: wgpu::BindGroup,
+    /// Index = which history texture is written this frame.
+    taa_bind: [wgpu::BindGroup; 2],
+    bloom_first_bind: [wgpu::BindGroup; 2],
+    /// `bloom_src[i]` samples bloom level i.
+    bloom_src: Vec<wgpu::BindGroup>,
+    ana_src: Vec<wgpu::BindGroup>,
+    exposure_bind: [wgpu::BindGroup; 2],
+    post_bind: [wgpu::BindGroup; 2],
+}
+
+struct Layouts {
+    frame: wgpu::BindGroupLayout,
+    lighting: wgpu::BindGroupLayout,
+    reflect: wgpu::BindGroupLayout,
+    water: wgpu::BindGroupLayout,
+    vol: wgpu::BindGroupLayout,
+    composite: wgpu::BindGroupLayout,
+    particles: wgpu::BindGroupLayout,
+    taa: wgpu::BindGroupLayout,
+    src: wgpu::BindGroupLayout,
+    exposure: wgpu::BindGroupLayout,
+    post: wgpu::BindGroupLayout,
+}
+
+struct Pipelines {
+    bricks: wgpu::ComputePipeline,
+    gbuffer: wgpu::RenderPipeline,
+    lighting: wgpu::RenderPipeline,
+    reflect: wgpu::RenderPipeline,
+    water: wgpu::RenderPipeline,
+    vol: wgpu::RenderPipeline,
+    composite: wgpu::RenderPipeline,
+    particles: wgpu::RenderPipeline,
+    taa: wgpu::RenderPipeline,
+    bloom_first: wgpu::RenderPipeline,
+    bloom_down: wgpu::RenderPipeline,
+    bloom_up: wgpu::RenderPipeline,
+    ana_first: wgpu::RenderPipeline,
+    ana_down: wgpu::RenderPipeline,
+    ana_up: wgpu::RenderPipeline,
+    exposure: wgpu::RenderPipeline,
+    post: wgpu::RenderPipeline,
+    ui: wgpu::RenderPipeline,
+}
+
+pub struct Renderer {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    /// Size of the 3D render (output × render scale).
+    size: (u32, u32),
+    /// Size of the final image.
+    output: (u32, u32),
+    scale: f32,
+    globals: wgpu::Buffer,
+    lights: wgpu::Buffer,
+    palette: wgpu::Texture,
+    palette_revision: u32,
+    occupancy: wgpu::Texture,
+    frame_bind: wgpu::BindGroup,
+    _linear: wgpu::Sampler,
+    repeat: wgpu::Sampler,
+    cube: wgpu::Buffer,
+    body_layout: wgpu::BindGroupLayout,
+    brick_layout: wgpu::BindGroupLayout,
+    layouts: Layouts,
+    pipes: Pipelines,
+    ripple: wgpu::TextureView,
+    puffs: wgpu::TextureView,
+    exposure: [wgpu::TextureView; 2],
+    water_vertices: wgpu::Buffer,
+    water_indices: wgpu::Buffer,
+    water_index_count: u32,
+    particle_buffer: wgpu::Buffer,
+    particle_scratch: Vec<(f32, ParticleGpu)>,
+    ui_bind: wgpu::BindGroup,
+    ui_buffer: wgpu::Buffer,
+    targets: Targets,
+    bodies: HashMap<BodyId, GpuBody>,
+    frame: u32,
+    prev_view_proj: Mat4,
+    last_time: f32,
+    /// Set when the history must not be used (first frame, resize, TAA toggled).
+    reset_history: bool,
+    taa_was_on: bool,
+    timer: Option<GpuTimer>,
+    /// CPU milliseconds spent in `render`, smoothed: occupancy, bodies, particles, encoding.
+    pub cpu_ms: [f32; 4],
+}
+
+fn tex_entry(binding: u32, ty: wgpu::TextureSampleType, dim: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Texture { sample_type: ty, view_dimension: dim, multisampled: false },
+        count: None,
+    }
+}
+
+fn tex2d(binding: u32, ty: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
+    tex_entry(binding, ty, wgpu::TextureViewDimension::D2)
+}
+
+const NF: wgpu::TextureSampleType = wgpu::TextureSampleType::Float { filterable: false };
+const FL: wgpu::TextureSampleType = wgpu::TextureSampleType::Float { filterable: true };
+const DT: wgpu::TextureSampleType = wgpu::TextureSampleType::Depth;
+
+fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+        count: None,
+    }
+}
+
+fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+fn texture(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat, extra: wgpu::TextureUsages) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: size.0.max(1), height: size.1.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | extra,
+        view_formats: &[],
+    })
+}
+
+fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat) -> wgpu::TextureView {
+    texture(device, label, size, format, wgpu::TextureUsages::empty()).create_view(&Default::default())
+}
+
+fn bind_tex(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) }
+}
+
+fn group(device: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, views: &[&wgpu::TextureView]) -> wgpu::BindGroup {
+    let entries: Vec<_> = views.iter().enumerate().map(|(i, v)| bind_tex(i as u32, v)).collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout, entries: &entries })
+}
+
+/// The 36 vertices of a unit cube, as triangles.
+fn cube_vertices() -> Vec<[f32; 3]> {
+    let c = |i: usize| [(i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32];
+    let quads = [[0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]];
+    quads.iter().flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]]).map(c).collect()
+}
+
+/// Water mesh: a square grid around the camera, fine near it and coarse far away.
+fn water_grid() -> (Vec<[f32; 2]>, Vec<u32>) {
+    let n = WATER_GRID;
+    let warp = |i: u32| {
+        let u = i as f32 / n as f32 * 2.0 - 1.0;
+        1500.0 * u.signum() * (0.012 * u.abs() + 0.988 * u.abs().powi(4))
+    };
+    let mut verts = Vec::with_capacity(((n + 1) * (n + 1)) as usize);
+    for j in 0..=n {
+        for i in 0..=n {
+            verts.push([warp(i), warp(j)]);
+        }
+    }
+    let mut indices = Vec::with_capacity((n * n * 6) as usize);
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * (n + 1) + i;
+            let (b, c, d) = (a + 1, a + n + 1, a + n + 2);
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    (verts, indices)
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn f(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn int(&mut self, lo: i32, hi: i32) -> i32 {
+        lo + (self.f() * (hi - lo + 1) as f32) as i32
+    }
+}
+
+/// Seamless ripple texture: rg = surface tilt, b = blotchy noise for foam. Mip levels, largest first.
+fn ripple_texture() -> Vec<Vec<u8>> {
+    let size = RIPPLE_SIZE as usize;
+    let mut rng = Rng(0x5EA5_1DE5);
+    let tau = std::f32::consts::TAU;
+    // Sine waves with whole-number frequencies tile perfectly.
+    let waves: Vec<(f32, f32, f32, f32)> = (0..36)
+        .map(|_| {
+            let (fx, fy) = (rng.int(-12, 12) as f32, rng.int(-12, 12) as f32);
+            let len = (fx * fx + fy * fy).sqrt().max(1.0);
+            (fx, fy, rng.f() * tau, 1.0 / len.powf(1.1))
+        })
+        .collect();
+    let blobs: Vec<(f32, f32, f32, f32)> = (0..20)
+        .map(|_| {
+            let (fx, fy) = (rng.int(-6, 6) as f32, rng.int(-6, 6) as f32);
+            (fx, fy, rng.f() * tau, 1.0 / (fx * fx + fy * fy).sqrt().max(1.0))
+        })
+        .collect();
+    let mut level = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let (u, v) = (x as f32 / size as f32 * tau, y as f32 / size as f32 * tau);
+            let (mut dx, mut dy, mut blob) = (0.0, 0.0, 0.0);
+            for &(fx, fy, phase, amp) in &waves {
+                let c = (fx * u + fy * v + phase).cos() * amp;
+                dx += c * fx;
+                dy += c * fy;
+            }
+            for &(fx, fy, phase, amp) in &blobs {
+                blob += (fx * u + fy * v + phase).sin() * amp;
+            }
+            let n = Vec3::new(-dx * 0.09, -dy * 0.09, 1.0).normalize();
+            let i = (y * size + x) * 4;
+            level[i] = ((n.x * 0.5 + 0.5) * 255.0) as u8;
+            level[i + 1] = ((n.y * 0.5 + 0.5) * 255.0) as u8;
+            level[i + 2] = ((blob * 0.16 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
+            level[i + 3] = 255;
+        }
+    }
+    mips(level, size)
+}
+
+fn mips(first: Vec<u8>, size: usize) -> Vec<Vec<u8>> {
+    let mut levels = vec![first];
+    let mut s = size;
+    while s > 1 {
+        let prev = levels.last().unwrap();
+        let h = s / 2;
+        let mut next = vec![0u8; h * h * 4];
+        for y in 0..h {
+            for x in 0..h {
+                for c in 0..4 {
+                    let at = |xx: usize, yy: usize| prev[(yy * s + xx) * 4 + c] as u32;
+                    next[(y * h + x) * 4 + c] = ((at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1)) / 4) as u8;
+                }
+            }
+        }
+        levels.push(next);
+        s = h;
+    }
+    levels
+}
+
+/// Four soft cloud shapes in a 2×2 atlas (red channel = density).
+fn puff_texture() -> Vec<u8> {
+    let size = PUFF_SIZE as usize;
+    let cell = size / 2;
+    let mut out = vec![0u8; size * size * 4];
+    let mut rng = Rng(0xC10D_5EED);
+    for k in 0..4 {
+        let (ox, oy) = ((k % 2) * cell, (k / 2) * cell);
+        let blobs: Vec<(f32, f32, f32)> = (0..9).map(|_| (rng.f() * 0.5 - 0.25, rng.f() * 0.5 - 0.25, 0.12 + rng.f() * 0.16)).collect();
+        let phase = rng.f() * 100.0;
+        for y in 0..cell {
+            for x in 0..cell {
+                let (u, v) = (x as f32 / cell as f32 - 0.5, y as f32 / cell as f32 - 0.5);
+                let mut d = 0.0f32;
+                for &(bx, by, r) in &blobs {
+                    let q = ((u - bx).powi(2) + (v - by).powi(2)).sqrt() / r;
+                    d += (1.0 - q * q).max(0.0).powi(2);
+                }
+                // Value-noise detail, faded towards the cell edge so nothing gets cut off.
+                let n = ((u * 13.0 + phase).sin() * (v * 11.0 - phase).cos() + (u * 27.0 - v * 23.0 + phase).sin() * 0.5) * 0.25 + 0.75;
+                let edge = (1.0 - ((u * u + v * v).sqrt() / 0.5)).clamp(0.0, 1.0);
+                let value = (d.min(1.4) / 1.4 * n * edge.powf(0.6)).clamp(0.0, 1.0);
+                let i = ((oy + y) * size + ox + x) * 4;
+                out[i] = (value * 255.0) as u8;
+                out[i + 3] = 255;
+            }
+        }
+    }
+    out
+}
+
+/// Halton sequence, for sub-pixel camera jitter.
+fn halton(mut i: u32, base: u32) -> f32 {
+    let (mut f, mut r) = (1.0, 0.0);
+    while i > 0 {
+        f /= base as f32;
+        r += f * (i % base) as f32;
+        i /= base;
+    }
+    r
+}
+
+fn level_size(size: (u32, u32), level: usize) -> (u32, u32) {
+    ((size.0 >> (level + 1)).max(1), (size.1 >> (level + 1)).max(1))
+}
+
+impl Renderer {
+    /// `output_format` is the format of the views later passed to [`Renderer::render`].
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, output_format: wgpu::TextureFormat, size: (u32, u32), world: &World, ui: &Ui) -> Self {
+        use wgpu::TextureSampleType as S;
+        use wgpu::TextureViewDimension as D;
+        let common = include_str!("shaders/common.wgsl");
+        let ssr = include_str!("shaders/ssr.wgsl");
+        let shader = |name: &str, parts: &[&str]| {
+            let mut src = String::new();
+            for p in parts {
+                src.push_str(p);
+                src.push('\n');
+            }
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(src.into()) })
+        };
+        let gbuffer_sh = shader("gbuffer", &[common, include_str!("shaders/gbuffer.wgsl")]);
+        let lighting_sh = shader("lighting", &[common, include_str!("shaders/lighting.wgsl")]);
+        let reflect_sh = shader("reflect", &[common, ssr, include_str!("shaders/reflect.wgsl")]);
+        let water_sh = shader("water", &[common, ssr, include_str!("shaders/water.wgsl")]);
+        let vol_sh = shader("volumetric", &[common, include_str!("shaders/volumetric.wgsl")]);
+        let composite_sh = shader("composite", &[common, include_str!("shaders/composite.wgsl")]);
+        let particles_sh = shader("particles", &[common, include_str!("shaders/particles.wgsl")]);
+        let taa_sh = shader("taa", &[common, include_str!("shaders/taa.wgsl")]);
+        let bloom_sh = shader("bloom", &[common, include_str!("shaders/bloom.wgsl")]);
+        let exposure_sh = shader("exposure", &[common, include_str!("shaders/exposure.wgsl")]);
+        let post_sh = shader("post", &[common, include_str!("shaders/post.wgsl")]);
+        let ui_sh = shader("ui", &[common, include_str!("shaders/ui.wgsl")]);
+        let bricks_sh = shader("bricks", &[include_str!("shaders/bricks.wgsl")]);
+
+        let layout = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
+        };
+        let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let layouts = Layouts {
+            frame: layout(
+                "frame",
+                &[
+                    uniform_entry(0, vf),
+                    tex2d(1, NF),
+                    tex_entry(2, FL, D::D3),
+                    sampler_entry(3),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: vf,
+                        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                        count: None,
+                    },
+                ],
+            ),
+            lighting: layout("lighting", &[tex2d(0, NF), tex2d(1, NF), tex2d(2, NF)]),
+            reflect: layout("reflect", &[tex2d(0, FL), tex2d(1, NF), tex2d(2, NF), tex2d(3, NF)]),
+            water: layout("water", &[tex2d(0, FL), tex2d(1, NF), tex2d(2, FL), sampler_entry(3)]),
+            vol: layout("volumetric", &[tex2d(0, DT)]),
+            composite: layout("composite", &[tex2d(0, NF), tex2d(1, FL), tex2d(2, DT), tex2d(3, NF), tex2d(4, NF)]),
+            particles: layout("particles", &[tex2d(0, FL), tex2d(1, DT)]),
+            taa: layout("taa", &[tex2d(0, NF), tex2d(1, FL), tex2d(2, DT), tex2d(3, NF)]),
+            src: layout("source", &[tex2d(0, FL)]),
+            exposure: layout("exposure", &[tex2d(0, FL), tex2d(1, NF)]),
+            post: layout("post", &[tex2d(0, FL), tex2d(1, FL), tex2d(2, FL), tex2d(3, FL), tex2d(4, NF)]),
+        };
+        let body_layout = layout("body", &[uniform_entry(0, vf), tex_entry(1, S::Uint, D::D3), tex_entry(2, S::Uint, D::D3)]);
+        let cs = wgpu::ShaderStages::COMPUTE;
+        let brick_layout = layout(
+            "bricks",
+            &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: cs,
+                    ty: wgpu::BindingType::Texture { sample_type: S::Uint, view_dimension: D::D3, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: cs,
+                    ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::R32Uint, view_dimension: D::D3 },
+                    count: None,
+                },
+                uniform_entry(2, cs),
+            ],
+        );
+        let ui_layout = layout("ui", &[tex2d(0, FL), sampler_entry(1)]);
+
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let lights = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lights"),
+            size: (MAX_LIGHTS * std::mem::size_of::<LightGpu>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let palette = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("palette"),
+            size: wgpu::Extent3d { width: 256, height: 2, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let od = world.occupancy.dims();
+        let occupancy = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("occupancy"),
+            size: wgpu::Extent3d { width: od.x, height: od.y, depth_or_array_layers: od.z },
+            mip_level_count: LEVELS as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let linear = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("linear"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("repeat"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let frame_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame"),
+            layout: &layouts.frame,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+                bind_tex(1, &palette.create_view(&Default::default())),
+                bind_tex(2, &occupancy.create_view(&Default::default())),
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&linear) },
+                wgpu::BindGroupEntry { binding: 4, resource: lights.as_entire_binding() },
+            ],
+        });
+
+        // Small fixed textures.
+        let upload_rgba = |label: &str, size: u32, levels: &[Vec<u8>]| {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+                mip_level_count: levels.len() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            for (i, data) in levels.iter().enumerate() {
+                let s = (size >> i).max(1);
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: i as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    data,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(s * 4), rows_per_image: Some(s) },
+                    wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 },
+                );
+            }
+            tex.create_view(&Default::default())
+        };
+        let ripple = upload_rgba("ripples", RIPPLE_SIZE, &ripple_texture());
+        let puffs = upload_rgba("puffs", PUFF_SIZE, &[puff_texture()]);
+        let exposure = [
+            target(&device, "exposure 0", (1, 1), wgpu::TextureFormat::R32Float),
+            target(&device, "exposure 1", (1, 1), wgpu::TextureFormat::R32Float),
+        ];
+
+        // Pipelines.
+        let pipeline_layout = |label: &str, groups: &[&wgpu::BindGroupLayout]| {
+            let groups: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().map(|g| Some(*g)).collect();
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &groups, immediate_size: 0 })
+        };
+        let color = |format, blend| Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL });
+        let additive = Some(wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent::OVER,
+        });
+        // Premultiplied colour; alpha (the outline ink) is only covered, never added to.
+        let premultiplied = Some(wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+        });
+        let fullscreen = |label: &str, module: &wgpu::ShaderModule, entry: &str, group1: &wgpu::BindGroupLayout, targets: &[Option<wgpu::ColorTargetState>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout(label, &[&layouts.frame, group1])),
+                vertex: wgpu::VertexState { module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module, entry_point: Some(entry), compilation_options: Default::default(), targets }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let depth_state = |write: bool| {
+            Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(write), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() })
+        };
+        let pipes = Pipelines {
+            bricks: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("bricks"),
+                layout: Some(&pipeline_layout("bricks", &[&brick_layout])),
+                module: &bricks_sh,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            }),
+            gbuffer: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("gbuffer"),
+                layout: Some(&pipeline_layout("gbuffer", &[&layouts.frame, &body_layout])),
+                vertex: wgpu::VertexState {
+                    module: &gbuffer_sh,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3] })],
+                },
+                // Draw the box's inside faces so it still renders when the camera is inside it.
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                depth_stencil: depth_state(true),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &gbuffer_sh,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[
+                        color(wgpu::TextureFormat::Rgba8Unorm, None),
+                        color(HDR, None),
+                        color(wgpu::TextureFormat::R32Float, None),
+                        color(wgpu::TextureFormat::Rg16Float, None),
+                    ],
+                }),
+                multiview_mask: None,
+                cache: None,
+            }),
+            lighting: fullscreen("lighting", &lighting_sh, "fs", &layouts.lighting, &[color(HDR, None), color(HDR, None)]),
+            reflect: fullscreen("reflect", &reflect_sh, "fs", &layouts.reflect, &[color(HDR, None)]),
+            water: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("water"),
+                layout: Some(&pipeline_layout("water", &[&layouts.frame, &layouts.water])),
+                vertex: wgpu::VertexState {
+                    module: &water_sh,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x2] })],
+                },
+                primitive: Default::default(),
+                depth_stencil: depth_state(true),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &water_sh, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[color(HDR, None)] }),
+                multiview_mask: None,
+                cache: None,
+            }),
+            vol: fullscreen("volumetric", &vol_sh, "fs", &layouts.vol, &[color(HDR, None)]),
+            composite: fullscreen("composite", &composite_sh, "fs", &layouts.composite, &[color(HDR, None)]),
+            particles: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("particles"),
+                layout: Some(&pipeline_layout("particles", &[&layouts.frame, &layouts.particles])),
+                vertex: wgpu::VertexState {
+                    module: &particles_sh,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<ParticleGpu>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4],
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &particles_sh, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[color(HDR, premultiplied)] }),
+                multiview_mask: None,
+                cache: None,
+            }),
+            taa: fullscreen("taa", &taa_sh, "fs", &layouts.taa, &[color(HDR, None)]),
+            bloom_first: fullscreen("bloom first", &bloom_sh, "down_first", &layouts.src, &[color(HDR, None)]),
+            bloom_down: fullscreen("bloom down", &bloom_sh, "down", &layouts.src, &[color(HDR, None)]),
+            bloom_up: fullscreen("bloom up", &bloom_sh, "up", &layouts.src, &[color(HDR, additive)]),
+            ana_first: fullscreen("anamorphic first", &bloom_sh, "ana_first", &layouts.src, &[color(HDR, None)]),
+            ana_down: fullscreen("anamorphic down", &bloom_sh, "ana_down", &layouts.src, &[color(HDR, None)]),
+            ana_up: fullscreen("anamorphic up", &bloom_sh, "ana_up", &layouts.src, &[color(HDR, additive)]),
+            exposure: fullscreen("exposure", &exposure_sh, "fs", &layouts.exposure, &[color(wgpu::TextureFormat::R32Float, None)]),
+            post: fullscreen("post", &post_sh, "fs", &layouts.post, &[color(output_format, None)]),
+            ui: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ui"),
+                layout: Some(&pipeline_layout("ui", &[&layouts.frame, &ui_layout])),
+                vertex: wgpu::VertexState {
+                    module: &ui_sh,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<UiVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2, 4 => Float32x2, 5 => Float32x2],
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &ui_sh,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[color(output_format, Some(wgpu::BlendState::ALPHA_BLENDING))],
+                }),
+                multiview_mask: None,
+                cache: None,
+            }),
+        };
+
+        // UI atlas.
+        let atlas_extent = wgpu::Extent3d { width: ATLAS_SIZE, height: ATLAS_SIZE, depth_or_array_layers: 1 };
+        let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui atlas"),
+            size: atlas_extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            atlas.as_image_copy(),
+            ui.atlas(),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ATLAS_SIZE), rows_per_image: Some(ATLAS_SIZE) },
+            atlas_extent,
+        );
+        let ui_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ui"),
+            layout: &ui_layout,
+            entries: &[bind_tex(0, &atlas.create_view(&Default::default())), wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&linear) }],
+        });
+
+        let vertex_buffer = |label: &str, bytes: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+        };
+        let ui_buffer = vertex_buffer("ui", UI_MAX_VERTICES * std::mem::size_of::<UiVertex>());
+        let particle_buffer = vertex_buffer("particles", MAX_PARTICLES * std::mem::size_of::<ParticleGpu>());
+        let cube = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("cube"), contents: bytemuck::cast_slice(&cube_vertices()), usage: wgpu::BufferUsages::VERTEX });
+        let (grid, indices) = water_grid();
+        let water_vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("water"), contents: bytemuck::cast_slice(&grid), usage: wgpu::BufferUsages::VERTEX });
+        let water_indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("water indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
+
+        let targets = Self::make_targets(&device, size, &layouts, &ripple, &puffs, &repeat, &exposure);
+        let timer = GpuTimer::new(&device, &queue, PASSES);
+        Self {
+            device,
+            queue,
+            size,
+            output: size,
+            scale: 1.0,
+            globals,
+            lights,
+            palette,
+            palette_revision: u32::MAX,
+            occupancy,
+            frame_bind,
+            _linear: linear,
+            repeat,
+            cube,
+            body_layout,
+            brick_layout,
+            layouts,
+            pipes,
+            ripple,
+            puffs,
+            exposure,
+            water_vertices,
+            water_indices,
+            water_index_count: indices.len() as u32,
+            particle_buffer,
+            particle_scratch: Vec::new(),
+            ui_bind,
+            ui_buffer,
+            targets,
+            bodies: HashMap::new(),
+            frame: 0,
+            prev_view_proj: Mat4::IDENTITY,
+            last_time: 0.0,
+            reset_history: true,
+            taa_was_on: true,
+            timer,
+            cpu_ms: [0.0; 4],
+        }
+    }
+
+    fn make_targets(
+        device: &wgpu::Device,
+        size: (u32, u32),
+        l: &Layouts,
+        ripple: &wgpu::TextureView,
+        puffs: &wgpu::TextureView,
+        repeat: &wgpu::Sampler,
+        exposure: &[wgpu::TextureView; 2],
+    ) -> Targets {
+        let copy = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+        let albedo = target(device, "albedo", size, wgpu::TextureFormat::Rgba8Unorm);
+        let normal = target(device, "normal", size, HDR);
+        let dist = target(device, "dist", size, wgpu::TextureFormat::R32Float);
+        let motion = target(device, "motion", size, wgpu::TextureFormat::Rg16Float);
+        let depth = target(device, "depth", size, DEPTH);
+        let lit = target(device, "lit", size, HDR);
+        let spec = target(device, "spec", size, HDR);
+        let scene_a = texture(device, "scene a", size, HDR, copy);
+        let scene_b = texture(device, "scene b", size, HDR, copy);
+        let scene_a_view = scene_a.create_view(&Default::default());
+        let scene_b_view = scene_b.create_view(&Default::default());
+        let vol = target(device, "volumetric", ((size.0 / 2).max(1), (size.1 / 2).max(1)), HDR);
+        let hist = [target(device, "history 0", size, HDR), target(device, "history 1", size, HDR)];
+        let bloom: Vec<_> = (0..BLOOM_LEVELS).map(|i| target(device, "bloom", level_size(size, i), HDR)).collect();
+        let b0 = level_size(size, 0);
+        let ana: Vec<_> = (0..ANA_LEVELS).map(|i| target(device, "anamorphic", ((b0.0 >> i).max(1), (b0.1 / 2).max(1)), HDR)).collect();
+
+        let water_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water"),
+            layout: &l.water,
+            entries: &[bind_tex(0, &scene_b_view), bind_tex(1, &dist), bind_tex(2, ripple), wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(repeat) }],
+        });
+        Targets {
+            lighting_bind: group(device, "lighting", &l.lighting, &[&albedo, &normal, &dist]),
+            reflect_bind: group(device, "reflect", &l.reflect, &[&lit, &dist, &spec, &normal]),
+            water_bind,
+            vol_bind: group(device, "volumetric", &l.vol, &[&depth]),
+            composite_bind: group(device, "composite", &l.composite, &[&scene_a_view, &vol, &depth, &normal, &dist]),
+            particles_bind: group(device, "particles", &l.particles, &[puffs, &depth]),
+            taa_bind: [group(device, "taa 0", &l.taa, &[&scene_b_view, &hist[1], &depth, &motion]), group(device, "taa 1", &l.taa, &[&scene_b_view, &hist[0], &depth, &motion])],
+            bloom_first_bind: [group(device, "bloom first 0", &l.src, &[&hist[0]]), group(device, "bloom first 1", &l.src, &[&hist[1]])],
+            bloom_src: bloom.iter().map(|v| group(device, "bloom level", &l.src, &[v])).collect(),
+            ana_src: ana.iter().map(|v| group(device, "anamorphic level", &l.src, &[v])).collect(),
+            exposure_bind: [
+                group(device, "exposure 0", &l.exposure, &[&bloom[BLOOM_LEVELS - 1], &exposure[1]]),
+                group(device, "exposure 1", &l.exposure, &[&bloom[BLOOM_LEVELS - 1], &exposure[0]]),
+            ],
+            post_bind: [
+                group(device, "post 0", &l.post, &[&hist[0], &bloom[0], &bloom[2], &ana[0], &exposure[0]]),
+                group(device, "post 1", &l.post, &[&hist[1], &bloom[0], &bloom[2], &ana[0], &exposure[1]]),
+            ],
+            albedo,
+            normal,
+            dist,
+            motion,
+            depth,
+            lit,
+            spec,
+            scene_a,
+            scene_a_view,
+            scene_b,
+            scene_b_view,
+            vol,
+            hist,
+            bloom,
+            ana,
+        }
+    }
+
+    /// Size of the final image.
+    pub fn size(&self) -> (u32, u32) {
+        self.output
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.output = (width.max(1), height.max(1));
+        self.apply_scale(self.scale);
+    }
+
+    /// Re-creates the render targets if the output size or render scale changed.
+    fn apply_scale(&mut self, scale: f32) {
+        let scale = scale.clamp(0.25, 1.0);
+        let size = (((self.output.0 as f32 * scale).round() as u32).max(1), ((self.output.1 as f32 * scale).round() as u32).max(1));
+        self.scale = scale;
+        if size != self.size {
+            self.size = size;
+            self.targets = Self::make_targets(&self.device, size, &self.layouts, &self.ripple, &self.puffs, &self.repeat, &self.exposure);
+            self.reset_history = true;
+        }
+    }
+
+    /// GPU milliseconds per pass, smoothed. Empty when the GPU cannot time passes.
+    pub fn timings(&self) -> Vec<(&'static str, f32)> {
+        match &self.timer {
+            Some(t) => t.names().iter().copied().zip(t.results.iter().copied()).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// GPU milliseconds for the whole frame, first pass to last (0 if unknown).
+    pub fn gpu_frame_ms(&self) -> f32 {
+        self.timer.as_ref().map_or(0.0, |t| t.frame_ms)
+    }
+
+    /// GPU milliseconds of the most recently measured frame, unsmoothed.
+    pub fn gpu_last_frame_ms(&self) -> f32 {
+        self.timer.as_ref().map_or(0.0, |t| t.last_frame_ms)
+    }
+
+    pub fn reset_timings(&mut self) {
+        if let Some(t) = &mut self.timer {
+            t.reset();
+        }
+    }
+
+    fn upload_palette(&mut self, world: &World) {
+        if self.palette_revision == world.palette.revision {
+            return;
+        }
+        self.palette_revision = world.palette.revision;
+        let mut data = vec![0f32; 256 * 2 * 4];
+        for (i, m) in world.palette.materials().iter().enumerate() {
+            let [r, g, b] = hex_to_linear(&m.color);
+            data[(i + 1) * 4..(i + 2) * 4].copy_from_slice(&[r, g, b, 1.0]);
+            let row1 = (256 + i + 1) * 4;
+            data[row1..row1 + 4].copy_from_slice(&[m.roughness, m.metallic, m.emissive, 0.0]);
+        }
+        self.queue.write_texture(
+            self.palette.as_image_copy(),
+            bytemuck::cast_slice(&data),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256 * 16), rows_per_image: Some(2) },
+            wgpu::Extent3d { width: 256, height: 2, depth_or_array_layers: 1 },
+        );
+    }
+
+    fn upload_occupancy(&mut self, world: &mut World) {
+        world.refresh_occupancy();
+        let regions = match world.occupancy.take_uploads() {
+            None => vec![(IVec3::ZERO, world.occupancy.dims().as_ivec3() - 1)],
+            Some(r) => r,
+        };
+        let occ = &world.occupancy;
+        for (lo, hi) in regions {
+            for level in 0..LEVELS {
+                let (lo, hi) = (lo >> level as i32, hi >> level as i32);
+                let extent = (hi - lo + 1).as_uvec3();
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.occupancy,
+                        mip_level: level as u32,
+                        origin: wgpu::Origin3d { x: lo.x as u32, y: lo.y as u32, z: lo.z as u32 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &occ.read_region(level, lo, hi),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(extent.x), rows_per_image: Some(extent.y) },
+                    wgpu::Extent3d { width: extent.x, height: extent.y, depth_or_array_layers: extent.z },
+                );
+            }
+        }
+    }
+
+    /// Uploads changed voxels. Returns, per body, the range of bricks to recompute.
+    fn sync_bodies(&mut self, world: &mut World) -> Vec<(BodyId, IVec3, IVec3)> {
+        self.bodies.retain(|id, _| world.body(*id).is_some_and(|b| b.visible));
+        let vs = world.voxel_size();
+        let mut brick_work: Vec<(BodyId, IVec3, IVec3)> = Vec::new();
+        let ids: Vec<BodyId> = world.bodies().filter(|(_, b)| b.visible).map(|(id, _)| id).collect();
+        for id in ids {
+            let body = world.body_mut_internal(id);
+            let size = body.volume.size();
+            let mut fresh = false;
+            let gpu = self.bodies.entry(id).or_insert_with(|| {
+                fresh = true;
+                let voxels = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("body voxels"),
+                    size: wgpu::Extent3d { width: size.x, height: size.y, depth_or_array_layers: size.z },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D3,
+                    format: wgpu::TextureFormat::R8Uint,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let bricks_dims = (size + 7) / 8;
+                let bricks = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("body bricks"),
+                    size: wgpu::Extent3d { width: bricks_dims.x, height: bricks_dims.y, depth_or_array_layers: bricks_dims.z },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D3,
+                    format: wgpu::TextureFormat::R32Uint,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+                    view_formats: &[],
+                });
+                let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("body"),
+                    size: std::mem::size_of::<BodyUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let first_brick = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("first brick"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let (vview, bview) = (voxels.create_view(&Default::default()), bricks.create_view(&Default::default()));
+                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("body"),
+                    layout: &self.body_layout,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }, bind_tex(1, &vview), bind_tex(2, &bview)],
+                });
+                let brick_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("bricks"),
+                    layout: &self.brick_layout,
+                    entries: &[bind_tex(0, &vview), bind_tex(1, &bview), wgpu::BindGroupEntry { binding: 2, resource: first_brick.as_entire_binding() }],
+                });
+                GpuBody { voxels, uniform, first_brick, bind, brick_bind, bricks_dims, revision: u32::MAX, prev_model: None }
+            });
+
+            let dirty = std::mem::take(&mut body.dirty);
+            let full = (IVec3::ZERO, size.as_ivec3() - 1);
+            let boxes: Vec<(IVec3, IVec3)> = if fresh || (gpu.revision != body.revision && dirty.is_empty()) { vec![full] } else { dirty };
+            gpu.revision = body.revision;
+            let mut changed: Option<(IVec3, IVec3)> = None;
+            for (lo, hi) in boxes {
+                let (lo, hi) = (lo.max(IVec3::ZERO), hi.min(full.1));
+                if lo.cmpgt(hi).any() {
+                    continue;
+                }
+                upload_region(&self.queue, &gpu.voxels, &body.volume, lo, hi);
+                changed = Some(changed.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+            }
+            if let Some((lo, hi)) = changed {
+                brick_work.push((id, lo >> 3, hi >> 3));
+            }
+
+            let model = Mat4::from_scale_rotation_translation(Vec3::splat(vs * body.scale), body.rot, body.pos);
+            let u = BodyUniform {
+                model: model.to_cols_array_2d(),
+                inv_model: model.inverse().to_cols_array_2d(),
+                size: [size.x as f32, size.y as f32, size.z as f32, id as f32 * 0.6180339],
+                flags: [(body.dynamic || body.rot.angle_between(glam::Quat::IDENTITY) > 1e-4) as u32 as f32, 0.0, 0.0, 0.0],
+                prev_model: gpu.prev_model.unwrap_or(model).to_cols_array_2d(),
+            };
+            gpu.prev_model = Some(model);
+            self.queue.write_buffer(&gpu.uniform, 0, bytemuck::bytes_of(&u));
+        }
+        for (id, lo, _) in &brick_work {
+            let gpu = &self.bodies[id];
+            self.queue.write_buffer(&gpu.first_brick, 0, bytemuck::cast_slice(&[lo.x, lo.y, lo.z, 0]));
+        }
+        brick_work
+    }
+
+    fn upload_lights(&mut self, world: &World) -> u32 {
+        let lights: Vec<LightGpu> = world
+            .lights
+            .iter()
+            .filter(|l| l.intensity > 0.0 && l.range > 0.0)
+            .take(MAX_LIGHTS)
+            .map(|l| {
+                let c = hex_to_linear(&l.color);
+                let (outer, inner) = if l.cone > 0.0 {
+                    let half = (l.cone * 0.5).to_radians();
+                    (half.cos(), (half * 0.75).cos())
+                } else {
+                    (-2.0, -2.0)
+                };
+                LightGpu {
+                    pos_range: l.pos.extend(l.range).to_array(),
+                    color: [c[0] * l.intensity, c[1] * l.intensity, c[2] * l.intensity, l.shadows as u32 as f32],
+                    dir_cone: l.dir.normalize_or(Vec3::NEG_Y).extend(outer).to_array(),
+                    extra: [inner, l.volumetric, 0.0, 0.0],
+                }
+            })
+            .collect();
+        if !lights.is_empty() {
+            self.queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
+        }
+        lights.len() as u32
+    }
+
+    /// Fills the particle buffer, far to near so see-through smoke layers correctly.
+    fn upload_particles(&mut self, world: &World, camera: &Camera) -> u32 {
+        let cam = camera.pos;
+        let fwd = camera.forward();
+        self.particle_scratch.clear();
+        for p in &world.particles.list {
+            let to = p.pos - cam;
+            let along = to.dot(fwd);
+            if along < -p.size * p.grow {
+                continue; // behind the camera
+            }
+            let life = (p.age / p.life).clamp(0.0, 1.0);
+            let size = p.size * (1.0 + (p.grow - 1.0) * life.powf(0.6));
+            let gpu = ParticleGpu {
+                pos_size: p.pos.extend(size).to_array(),
+                vel_life: p.vel.extend(life).to_array(),
+                color: p.color.extend(p.opacity).to_array(),
+                params: [p.look as u32 as f32, p.glow, p.seed, 0.0],
+            };
+            self.particle_scratch.push((to.length_squared(), gpu));
+            if self.particle_scratch.len() >= MAX_PARTICLES {
+                break;
+            }
+        }
+        self.particle_scratch.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let data: Vec<ParticleGpu> = self.particle_scratch.iter().map(|(_, p)| *p).collect();
+        if !data.is_empty() {
+            self.queue.write_buffer(&self.particle_buffer, 0, bytemuck::cast_slice(&data));
+        }
+        data.len() as u32
+    }
+
+    fn write_globals(&mut self, world: &World, camera: &Camera, time: f32, light_count: u32, taa: bool, fog_on: bool) -> Mat4 {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let view_proj = camera.view_proj(w / h);
+        let jitter = if taa { Vec2::new(halton(self.frame % 16 + 1, 2), halton(self.frame % 16 + 1, 3)) - 0.5 } else { Vec2::ZERO };
+        let jittered = Mat4::from_translation(Vec3::new(jitter.x * 2.0 / w, jitter.y * 2.0 / h, 0.0)) * view_proj;
+        let (env, style, occ) = (&world.env, &world.style, &world.occupancy);
+        let rgb = |hex: &str, w: f32| {
+            let [r, g, b] = hex_to_linear(hex);
+            [r, g, b, w]
+        };
+        let to_sun = (-Vec3::from(env.sun_dir)).normalize_or(Vec3::Y);
+        let sun = hex_to_linear(&env.sun_color).map(|c| c * env.sun_intensity);
+        let pixel_angle = 2.0 * (camera.fov.to_radians() * 0.5).tan() / h;
+        let dt = if self.reset_history { 1.0 / 60.0 } else { (time - self.last_time).clamp(0.0, 0.25) };
+        let (water, water_area, deep, shallow) = match &world.water {
+            Some(wt) => {
+                let area = wt.area.unwrap_or([-1e9, -1e9, 1e9, 1e9]);
+                let under = camera.pos.y < wt.level && wt.covers(camera.pos.x, camera.pos.z);
+                ([wt.level, wt.clarity.max(0.1), wt.waves, wt.wave_length], area, rgb(&wt.color, 1.0), rgb(&wt.shallow, under as u32 as f32))
+            }
+            None => ([-1e9, 1.0, 0.0, 1.0], [0.0; 4], [0.0; 4], [0.0; 4]),
+        };
+        let g = Globals {
+            view_proj: jittered.to_cols_array_2d(),
+            inv_view_proj: jittered.inverse().to_cols_array_2d(),
+            prev_view_proj: if self.reset_history { view_proj } else { self.prev_view_proj }.to_cols_array_2d(),
+            cam_pos: camera.pos.extend(time).to_array(),
+            screen: [w, h, 1.0 / w, 1.0 / h],
+            frame: [jitter.x, jitter.y, self.frame as f32, dt],
+            misc: [if !taa || self.reset_history { 1.0 } else { 0.08 }, light_count as f32, self.reset_history as u32 as f32, 0.0],
+            to_sun: to_sun.extend(env.sun_softness.max(0.0)).to_array(),
+            sun_color: [sun[0], sun[1], sun[2], env.shadow_samples.clamp(1, 16) as f32],
+            sky_zenith: rgb(&env.sky_zenith, env.ambient_intensity),
+            sky_horizon: rgb(&env.sky_horizon, env.fog_density),
+            ground: rgb(&env.ground, env.ao_strength),
+            occ_origin: occ.origin.extend(occ.voxel_size).to_array(),
+            occ_dims: occ.dims().as_vec3().extend(LEVELS as f32).to_array(),
+            fog: [env.volumetric.max(0.0), env.volumetric_height, env.volumetric_anisotropy.clamp(-0.95, 0.95), env.volumetric_noise.clamp(0.0, 1.0)],
+            fog_color: rgb(&env.volumetric_color, fog_on as u32 as f32),
+            water,
+            water_area,
+            water_deep: deep,
+            water_shallow: shallow,
+            style_a: [style.outline, style.posterize, style.saturation, style.vignette],
+            style_b: [style.voxel_jitter, style.grid, style.exposure, style.contrast],
+            style_c: [style.bevel.clamp(0.0, 0.5), style.tilt_shift, style.bloom, style.grain],
+            style_d: [style.anamorphic, style.lens_flare, style.chromatic, style.sharpen],
+            style_e: [style.auto_exposure.clamp(0.0, 1.0), style.tonemap, style.ssr, style.crosshair],
+            anamorphic_color: rgb(&style.anamorphic_color, 0.0),
+            outline_color: rgb(&style.outline_color, pixel_angle),
+            shadow_tint: rgb(&style.shadow_tint, 0.0),
+            output: [self.output.0 as f32, self.output.1 as f32, 1.0 / self.output.0 as f32, 1.0 / self.output.1 as f32],
+        };
+        self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        view_proj
+    }
+
+    /// Draws the world into `output`, which must match the renderer's size and output format.
+    pub fn render(&mut self, world: &mut World, camera: &Camera, ui: &Ui, time: f32, output: &wgpu::TextureView) {
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        if let Some(t) = &mut self.timer {
+            t.collect();
+        }
+        if (world.style.render_scale.clamp(0.25, 1.0) - self.scale).abs() > 1e-3 {
+            self.apply_scale(world.style.render_scale);
+        }
+        let taa = world.style.taa > 0.5;
+        if taa != self.taa_was_on {
+            self.reset_history = true;
+            self.taa_was_on = taa;
+        }
+        let under = world.water.as_ref().is_some_and(|w| camera.pos.y < w.level && w.covers(camera.pos.x, camera.pos.z));
+        let fog_on = world.env.volumetric > 0.0 || under;
+
+        let clock = std::time::Instant::now();
+        let lap = |slot: usize, cpu: &mut [f32; 4], since: &mut std::time::Instant| {
+            let ms = since.elapsed().as_secs_f32() * 1000.0;
+            cpu[slot] = cpu[slot] * 0.9 + ms * 0.1;
+            *since = std::time::Instant::now();
+        };
+        let mut since = clock;
+        let mut cpu = self.cpu_ms;
+        self.upload_palette(world);
+        self.upload_occupancy(world);
+        lap(0, &mut cpu, &mut since);
+        let brick_work = self.sync_bodies(world);
+        let light_count = self.upload_lights(world);
+        lap(1, &mut cpu, &mut since);
+        let particle_count = self.upload_particles(world, camera);
+        lap(2, &mut cpu, &mut since);
+        let view_proj = self.write_globals(world, camera, time, light_count, taa, fog_on);
+        let ui_verts = &ui.vertices()[..ui.vertices().len().min(UI_MAX_VERTICES)];
+        if !ui_verts.is_empty() {
+            self.queue.write_buffer(&self.ui_buffer, 0, bytemuck::cast_slice(ui_verts));
+        }
+        let parity = (self.frame & 1) as usize;
+        let t = &self.targets;
+
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let query_set = self.timer.as_ref().map(|t| t.query_set());
+        let used = std::cell::RefCell::new(vec![false; PASSES.len()]);
+        let used_ref = &used;
+        let ts = move |scope: &str, first: bool, last: bool| timestamps(query_set, used_ref, scope, first, last);
+        let att = |view, load| {
+            Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })
+        };
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let frame_bind = &self.frame_bind;
+        let fullscreen = |enc: &mut wgpu::CommandEncoder, label: &str, pipe: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, view: &wgpu::TextureView, load, tw| {
+            fullscreen_pass(enc, label, pipe, frame_bind, bind, view, load, tw);
+        };
+
+        // 1. Bricks.
+        if !brick_work.is_empty() {
+            let cw = ts("bricks", true, true).map(|w| wgpu::ComputePassTimestampWrites {
+                query_set: w.query_set,
+                beginning_of_pass_write_index: w.beginning_of_pass_write_index,
+                end_of_pass_write_index: w.end_of_pass_write_index,
+            });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("bricks"), timestamp_writes: cw });
+            pass.set_pipeline(&self.pipes.bricks);
+            for (id, lo, hi) in &brick_work {
+                let gpu = &self.bodies[id];
+                let hi = hi.min(gpu.bricks_dims.as_ivec3() - 1);
+                let n = (hi - *lo + 1).max(IVec3::ONE).as_uvec3();
+                pass.set_bind_group(0, &gpu.brick_bind, &[]);
+                pass.dispatch_workgroups(n.x.div_ceil(4), n.y.div_ceil(4), n.z.div_ceil(4));
+            }
+        }
+
+        // 2. G-buffer.
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gbuffer"),
+                color_attachments: &[
+                    att(&t.albedo, clear),
+                    att(&t.normal, clear),
+                    att(&t.dist, clear),
+                    att(&t.motion, wgpu::LoadOp::Clear(wgpu::Color { r: 100.0, g: 100.0, b: 0.0, a: 0.0 })),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: ts("gbuffer", true, true),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipes.gbuffer);
+            pass.set_bind_group(0, frame_bind, &[]);
+            pass.set_vertex_buffer(0, self.cube.slice(..));
+            for gpu in self.bodies.values() {
+                pass.set_bind_group(1, &gpu.bind, &[]);
+                pass.draw(0..36, 0..1);
+            }
+        }
+
+        // 3. Lighting.
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("lighting"),
+                color_attachments: &[att(&t.lit, clear), att(&t.spec, clear)],
+                timestamp_writes: ts("lighting", true, true),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipes.lighting);
+            pass.set_bind_group(0, frame_bind, &[]);
+            pass.set_bind_group(1, &t.lighting_bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // 4. Reflections.
+        fullscreen(&mut enc, "reflect", &self.pipes.reflect, &t.reflect_bind, &t.scene_a_view, clear, ts("reflect", true, true));
+
+        // 5. Water, over a copy of the scene it can look through.
+        if world.water.is_some() {
+            enc.copy_texture_to_texture(t.scene_a.as_image_copy(), t.scene_b.as_image_copy(), t.scene_a.size());
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water"),
+                color_attachments: &[att(&t.scene_a_view, wgpu::LoadOp::Load)],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: ts("water", true, true),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipes.water);
+            pass.set_bind_group(0, frame_bind, &[]);
+            pass.set_bind_group(1, &t.water_bind, &[]);
+            pass.set_vertex_buffer(0, self.water_vertices.slice(..));
+            pass.set_index_buffer(self.water_indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.water_index_count, 0, 0..1);
+        }
+
+        // 6–7. Fog, then composite into scene B.
+        if fog_on {
+            fullscreen(&mut enc, "volumetric", &self.pipes.vol, &t.vol_bind, &t.vol, clear, ts("fog", true, true));
+        }
+        fullscreen(&mut enc, "composite", &self.pipes.composite, &t.composite_bind, &t.scene_b_view, clear, ts("composite", true, true));
+
+        // 8. Particles.
+        if particle_count > 0 {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("particles"),
+                color_attachments: &[att(&t.scene_b_view, wgpu::LoadOp::Load)],
+                timestamp_writes: ts("particles", true, true),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipes.particles);
+            pass.set_bind_group(0, frame_bind, &[]);
+            pass.set_bind_group(1, &t.particles_bind, &[]);
+            pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+            pass.draw(0..6, 0..particle_count);
+        }
+
+        // 9. TAA into this frame's history texture.
+        fullscreen(&mut enc, "taa", &self.pipes.taa, &t.taa_bind[parity], &t.hist[parity], clear, ts("taa", true, true));
+
+        // 10. Bloom chain down, anamorphic streaks, exposure, bloom back up.
+        let n = BLOOM_LEVELS;
+        for i in 0..n {
+            let (pipe, bind) = if i == 0 { (&self.pipes.bloom_first, &t.bloom_first_bind[parity]) } else { (&self.pipes.bloom_down, &t.bloom_src[i - 1]) };
+            fullscreen(&mut enc, "bloom down", pipe, bind, &t.bloom[i], clear, ts("bloom", i == 0, false));
+        }
+        if world.style.anamorphic > 0.0 {
+            fullscreen(&mut enc, "anamorphic", &self.pipes.ana_first, &t.bloom_src[0], &t.ana[0], clear, ts("bloom", false, false));
+            for i in 1..ANA_LEVELS {
+                fullscreen(&mut enc, "anamorphic down", &self.pipes.ana_down, &t.ana_src[i - 1], &t.ana[i], clear, ts("bloom", false, false));
+            }
+            for i in (0..ANA_LEVELS - 1).rev() {
+                fullscreen(&mut enc, "anamorphic up", &self.pipes.ana_up, &t.ana_src[i + 1], &t.ana[i], wgpu::LoadOp::Load, ts("bloom", false, false));
+            }
+        }
+        fullscreen(&mut enc, "exposure", &self.pipes.exposure, &t.exposure_bind[parity], &self.exposure[parity], clear, ts("bloom", false, false));
+        for i in (0..n - 1).rev() {
+            fullscreen(&mut enc, "bloom up", &self.pipes.bloom_up, &t.bloom_src[i + 1], &t.bloom[i], wgpu::LoadOp::Load, ts("bloom", false, i == 0));
+        }
+
+        // 11. Post, then UI.
+        fullscreen(&mut enc, "post", &self.pipes.post, &t.post_bind[parity], output, clear, ts("post", true, true));
+        if !ui_verts.is_empty() {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui"),
+                color_attachments: &[att(output, wgpu::LoadOp::Load)],
+                timestamp_writes: ts("ui", true, true),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipes.ui);
+            pass.set_bind_group(0, frame_bind, &[]);
+            pass.set_bind_group(1, &self.ui_bind, &[]);
+            pass.set_vertex_buffer(0, self.ui_buffer.slice(..));
+            pass.draw(0..ui_verts.len() as u32, 0..1);
+        }
+
+        let used = used.into_inner();
+        let slot = self.timer.as_mut().and_then(|t| {
+            t.used = used;
+            t.resolve(&mut enc)
+        });
+        self.queue.submit([enc.finish()]);
+        if let Some(t) = &mut self.timer {
+            t.after_submit(slot);
+        }
+        lap(3, &mut cpu, &mut since);
+        self.cpu_ms = cpu;
+        self.prev_view_proj = view_proj;
+        self.last_time = time;
+        self.reset_history = false;
+        self.frame += 1;
+    }
+
+    /// Renders one frame off-screen and returns it as tightly packed RGBA8 (sRGB) pixels.
+    /// `warmup` extra frames are drawn first (same moment in time) so TAA and auto exposure
+    /// settle, as they would in a running game.
+    pub fn render_to_pixels(&mut self, world: &mut World, camera: &Camera, ui: &Ui, time: f32, warmup: u32) -> Vec<u8> {
+        let (w, h) = self.output;
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("screenshot"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        for i in 0..warmup {
+            // Pretend a sliver of time passes so exposure can adapt; the scene itself stays put.
+            self.render(world, camera, ui, time - (warmup - i) as f32 * 1e-6, &view);
+            self.last_time = time - 0.1;
+        }
+        self.render(world, camera, ui, time, &view);
+
+        let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("screenshot"),
+            size: (row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("screenshot readback failed"));
+        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("gpu poll failed");
+        if let Some(t) = &mut self.timer {
+            t.collect();
+        }
+        let data = buffer.slice(..).get_mapped_range().expect("screenshot buffer not mapped");
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            let start = y * row as usize;
+            out.extend_from_slice(&data[start..start + w as usize * 4]);
+        }
+        out
+    }
+
+    /// Waits for the GPU to finish and collects pass timings (for benchmarks).
+    pub fn finish(&mut self) {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if let Some(t) = &mut self.timer {
+            t.collect();
+        }
+    }
+}
+
+fn timestamps<'a>(set: Option<&'a wgpu::QuerySet>, used: &std::cell::RefCell<Vec<bool>>, scope: &str, first: bool, last: bool) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+    let set = set?;
+    if !first && !last {
+        return None;
+    }
+    let i = PASSES.iter().position(|n| *n == scope).unwrap_or_else(|| panic!("unknown pass '{scope}'"));
+    used.borrow_mut()[i] = true;
+    let i = i as u32;
+    Some(wgpu::RenderPassTimestampWrites { query_set: set, beginning_of_pass_write_index: first.then_some(i * 2), end_of_pass_write_index: last.then_some(i * 2 + 1) })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fullscreen_pass(
+    enc: &mut wgpu::CommandEncoder,
+    label: &str,
+    pipe: &wgpu::RenderPipeline,
+    frame_bind: &wgpu::BindGroup,
+    bind: &wgpu::BindGroup,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+    tw: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) {
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } })],
+        timestamp_writes: tw,
+        ..Default::default()
+    });
+    pass.set_pipeline(pipe);
+    pass.set_bind_group(0, frame_bind, &[]);
+    pass.set_bind_group(1, bind, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+/// Copies one box of a body's voxels into its 3D texture.
+fn upload_region(queue: &wgpu::Queue, tex: &wgpu::Texture, volume: &crate::volume::Volume, lo: IVec3, hi: IVec3) {
+    let size = volume.size();
+    let ext = (hi - lo + 1).as_uvec3();
+    let data = volume.data();
+    let bytes: std::borrow::Cow<[u8]> = if ext == size {
+        std::borrow::Cow::Borrowed(data)
+    } else {
+        let mut out = Vec::with_capacity((ext.x * ext.y * ext.z) as usize);
+        for z in lo.z..=hi.z {
+            for y in lo.y..=hi.y {
+                let start = (lo.x as u32 + size.x * (y as u32 + size.y * z as u32)) as usize;
+                out.extend_from_slice(&data[start..start + ext.x as usize]);
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    };
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d { x: lo.x as u32, y: lo.y as u32, z: lo.z as u32 }, aspect: wgpu::TextureAspect::All },
+        &bytes,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ext.x), rows_per_image: Some(ext.y) },
+        wgpu::Extent3d { width: ext.x, height: ext.y, depth_or_array_layers: ext.z },
+    );
+}
+
+/// Opens the GPU. Pass the window surface when there is one so a compatible adapter is picked.
+pub async fn open_gpu(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: surface, ..Default::default() })
+        .await?;
+    let info = adapter.get_info();
+    log::info!("gpu: {} ({:?})", info.name, info.backend);
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("moloz"),
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            required_limits: adapter.limits(),
+            ..Default::default()
+        })
+        .await?;
+    Ok((adapter, device, queue))
+}

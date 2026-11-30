@@ -1,0 +1,138 @@
+//! Materials and the palette. A voxel stores one byte: the index of its material here.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Material {
+    pub name: String,
+    /// sRGB colour as "#rrggbb".
+    pub color: String,
+    /// Light the voxel gives off (0 = none). Values above 1 bloom past white.
+    #[serde(default)]
+    pub emissive: f32,
+    /// How hard it is to break. A tool removes a voxel when its power >= strength.
+    #[serde(default = "one")]
+    pub strength: f32,
+    /// kg per cubic metre. Drives the mass of dynamic bodies. Below 1000 floats in water.
+    #[serde(default = "default_density")]
+    pub density: f32,
+    /// 0 = mirror-smooth, 1 = completely matte.
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+    /// 0 = stone, wood, plastic…; 1 = metal (its colour tints its reflections).
+    #[serde(default)]
+    pub metallic: f32,
+}
+
+fn one() -> f32 {
+    1.0
+}
+fn default_roughness() -> f32 {
+    0.8
+}
+fn default_density() -> f32 {
+    800.0
+}
+
+impl Material {
+    pub fn new(name: &str, color: &str) -> Self {
+        Self { name: name.into(), color: color.into(), emissive: 0.0, strength: 1.0, density: default_density(), roughness: default_roughness(), metallic: 0.0 }
+    }
+
+    /// Colour as sRGB bytes. Falls back to magenta when the string is malformed.
+    /// Builder-style setters, for compact palettes in code.
+    pub fn rough(mut self, roughness: f32) -> Self {
+        self.roughness = roughness;
+        self
+    }
+
+    pub fn metal(mut self, metallic: f32) -> Self {
+        self.metallic = metallic;
+        self
+    }
+
+    pub fn glow(mut self, emissive: f32) -> Self {
+        self.emissive = emissive;
+        self
+    }
+
+    pub fn strong(mut self, strength: f32) -> Self {
+        self.strength = strength;
+        self
+    }
+
+    pub fn dense(mut self, density: f32) -> Self {
+        self.density = density;
+        self
+    }
+
+    pub fn rgb8(&self) -> [u8; 3] {
+        parse_hex(&self.color).unwrap_or([255, 0, 255])
+    }
+}
+
+pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let n = u32::from_str_radix(h, 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+/// "#rrggbb" to linear RGB in 0..1.
+pub fn hex_to_linear(s: &str) -> [f32; 3] {
+    let c = parse_hex(s).unwrap_or([255, 0, 255]);
+    c.map(|v| {
+        let x = v as f32 / 255.0;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+/// Up to 255 materials. Id 0 is reserved for "empty", so material ids start at 1.
+#[derive(Clone, Default)]
+pub struct Palette {
+    materials: Vec<Material>,
+    /// Bumped on every change so the renderer knows to re-upload.
+    pub revision: u32,
+}
+
+impl Palette {
+    /// Adds a material (or replaces the one with the same name) and returns its id.
+    pub fn add(&mut self, m: Material) -> u8 {
+        self.revision += 1;
+        if let Some(i) = self.materials.iter().position(|x| x.name == m.name) {
+            self.materials[i] = m;
+            return i as u8 + 1;
+        }
+        assert!(self.materials.len() < 255, "palette is full (255 materials)");
+        self.materials.push(m);
+        self.materials.len() as u8
+    }
+
+    /// Id of the named material, if it exists.
+    pub fn find(&self, name: &str) -> Option<u8> {
+        self.materials.iter().position(|m| m.name == name).map(|i| i as u8 + 1)
+    }
+
+    /// Id of the named material. Panics with the list of known names when missing.
+    pub fn id(&self, name: &str) -> u8 {
+        self.find(name).unwrap_or_else(|| {
+            let known: Vec<&str> = self.materials.iter().map(|m| m.name.as_str()).collect();
+            panic!("unknown material '{name}'. known: {known:?}")
+        })
+    }
+
+    pub fn get(&self, id: u8) -> Option<&Material> {
+        self.materials.get((id as usize).checked_sub(1)?)
+    }
+
+    pub fn materials(&self) -> &[Material] {
+        &self.materials
+    }
+}
