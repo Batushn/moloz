@@ -39,6 +39,7 @@ struct Globals {
     gi_grid: vec4f,          // xyz = position of probe (0,0,0), w = spacing in metres
     gi_update: vec4f,        // rays per probe, probes updated every Nth frame, blend weight, 1 = update every probe
     precip: vec4f,           // raindrops drawn, snowflakes drawn, 1 = restart clouds, 1 = pixel-art mode
+    lens: vec4f,             // depth of field strength, focus distance (0 = auto), letterbox aspect, unused
 }
 
 // Must match `LightGpu` in render.rs.
@@ -133,7 +134,14 @@ fn to_screen(p: vec3f) -> vec3f {
 // 1 if the ray reaches `max_dist` without hitting anything solid, else 0. Walks the
 // occupancy mip pyramid: big steps through empty space, fine steps near surfaces.
 // `min_level` > 0 treats coarse cells as solid: blurrier but much cheaper (used for fog).
+// A ray that runs out of steps counts as reaching (see `visible_or`).
 fn visible(ro: vec3f, rd_in: vec3f, max_dist: f32, min_level: i32, max_iter: i32) -> f32 {
+    return visible_or(ro, rd_in, max_dist, min_level, max_iter, 1.0);
+}
+
+// `visible`, saying `undecided` when the ray runs out of steps before reaching anything.
+// Fog uses 0 there: deep inside closed rooms a short ray would otherwise "see" the sun.
+fn visible_or(ro: vec3f, rd_in: vec3f, max_dist: f32, min_level: i32, max_iter: i32, undecided: f32) -> f32 {
     let vs = g.occ_origin.w;
     let dims = g.occ_dims.xyz;
     let top = i32(g.occ_dims.w) - 1;
@@ -165,7 +173,7 @@ fn visible(ro: vec3f, rd_in: vec3f, max_dist: f32, min_level: i32, max_iter: i32
         }
         lvl = min(lvl + 1, top);
     }
-    return 1.0;
+    return undecided;
 }
 
 fn has_water() -> bool {

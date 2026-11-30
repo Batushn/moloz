@@ -30,6 +30,8 @@ general enough for other games.
 | `src/occupancy.rs` | World-wide solid/empty grid with mips, used for shadows and AO. |
 | `src/env.rs` | `Environment` (sun, sky, haze, volumetric fog), `Water`, `Style` (post-processing, GI, clouds and art knobs), `Quality` presets. |
 | `src/sprite.rs` | Pixel-art sprites from JSON (`docs/sprites.md`): generated normal maps, rigs, animation presets, baking; `world.sprites`, drawn into the G-buffer and stamped into occupancy. |
+| `src/side.rs` | `SideScroller`: ready 2.5D character (walk, run, coyote jump, ledge climb, push `pushable` bodies) drawn as a sprite. |
+| `src/font5.rs` | 5×9 pixel font (Latin, Turkish, Cyrillic) for signs built from voxels: `font5::pixels(text)`. |
 | `src/weather.rs` | `Weather` (clouds, rain, snow, wind, lightning), `set_weather` blending, wetness and snow cover, splashes. |
 | `src/light.rs` | `Light`: point and spot lights, in `world.lights`. |
 | `src/particles.rs` | `Particles` (in `world.particles`): presets, `emit`, `chips`, emitters. Simulated in `World::step`. |
@@ -189,9 +191,11 @@ In order (see the top of `render.rs`):
    rides along in alpha.
 10. **Bloom** (13-tap down / tent up, 6 levels), **anamorphic** streaks, **auto exposure**.
 11. **Post**: upscales when `Style::render_scale` < 1, then chromatic aberration, tilt shift,
-    sharpen, rain/snow layer, natural lens vignetting (cos⁴, scales with the fov), bloom,
+    sharpen, depth of field (`style.dof`, `focus`: gathered from the distance buffer,
+    foreground blur spills over what is behind it), rain/snow layer, natural lens
+    vignetting (cos⁴, scales with the fov), bloom,
     lens flare, exposure, ACES or AgX, outline ink, contrast, saturation, posterize, grain,
-    crosshair.
+    crosshair, cinema bars (`style.letterbox` = aspect ratio).
 
 Cost control: `world.set_quality(Quality::Low | Medium | High | Ultra)` (command `quality
 low`) sets render scale, GI on/off and rays, traced reflections, cloud steps, shadow rays
@@ -362,8 +366,11 @@ unless noted, all covered by `src/feature_tests.rs`.
   Shadow-casting sprites are stamped into the occupancy grid as a slab, so they shadow
   lamps and cut light beams in fog. `style.pixel_height` renders a fixed-height image blown
   up with hard pixels and no camera jitter. `world.lock_2d(body)` and
-  `physics.lock_character_2d` keep a 2.5D game in its plane. Lights with shadows also
-  shadow their volumetric beams.
+  `physics.lock_character_2d` keep a 2.5D game in its plane; `SideScroller` (`side.rs`)
+  is a complete 2.5D character. Lights with shadows also shadow their volumetric beams
+  (only where they add visible light; same for surface shadow rays).
+- **Cinematic** (`Style`): `dof` + `focus` (depth of field; set `focus` to the distance of
+  what matters, e.g. the gameplay plane), `letterbox` (2.39), `camera.roll`.
 - **Player** (`controller.rs`): `FirstPerson` picks up dynamic bodies up to `max_carry` kg with
   E (`grab_key`), holds them with `drive_to`, throws with LMB (`threw` is true that frame;
   check `holding()` before firing a weapon). `interact_target` is the `interact`-tagged body
@@ -397,6 +404,11 @@ temperature/moisture noise, chunked terrain, parallel tree growth). Rules learne
   still let a little light through, and dense foliage counts as solid (forests get dark
   under the canopy). Emissive voxels light their surroundings only through GI (soft, no
   shadows); place a `Light` for a sharp glow.
+- Fog outside the occupancy grid sees the sun (out of the grid counts as open sky). Scenes
+  that are closed overhead but have open air in front of the camera (cross-sections) should
+  use spot lights for daylight instead of the sun (see `../games/siginak`). The light loop
+  in fog and lighting is not clustered: dozens of lights cost (siginak: ~55 lights, fog
+  1.4–1.9 ms at 1080p).
 - Clouds are a layer far overhead: the camera cannot fly into them. Rain and snow fill a
   box around the camera; the shelter map only knows the highest solid cell per column
   (an overhang keeps everything below it dry).

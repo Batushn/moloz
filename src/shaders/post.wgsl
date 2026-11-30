@@ -7,6 +7,66 @@
 @group(1) @binding(3) var t_ana: texture_2d<f32>;
 @group(1) @binding(4) var t_exposure: texture_2d<f32>;
 @group(1) @binding(5) var t_precip: texture_2d<f32>; // rain and snow, premultiplied
+@group(1) @binding(6) var t_dist: texture_2d<f32>;   // distance along each pixel's ray (0 = sky)
+
+// Distance at a render pixel (sky = very far).
+fn dist_at(px: vec2f) -> f32 {
+    let d = textureLoad(t_dist, clamp(vec2i(px), vec2i(0), vec2i(g.screen.xy) - 1), 0).r;
+    return select(d, 1e4, d <= 0.0);
+}
+
+// Blur radius in render pixels for something `d` metres away: strong in front of the
+// focus, gentler behind it, capped.
+fn coc(d: f32, focus: f32) -> f32 {
+    let k = 1.0 - focus / max(d, 0.05);
+    let px = select(-k * 0.06, k * 0.012, k > 0.0) * g.lens.x * g.screen.y;
+    return min(px, 0.03 * g.screen.y);
+}
+
+// Depth of field by gathering: taps nearer than the pixel spill over it when their own
+// blur reaches it; taps further away count only within the pixel's own blur.
+fn depth_of_field(ip: vec2f, sharp: vec3f) -> vec3f {
+    var focus = g.lens.y;
+    if focus <= 0.0 {
+        focus = dist_at(g.screen.xy * 0.5);
+    }
+    let d0 = dist_at(ip);
+    let c0 = coc(d0, focus);
+    // How far blurred foreground nearby could spill onto this pixel.
+    let reach = 0.03 * g.screen.y;
+    var spill = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let a = f32(i) * 0.785398;
+        let q = ip + vec2f(cos(a), sin(a)) * reach * 0.6;
+        let dq = dist_at(q);
+        if dq < d0 {
+            spill = max(spill, coc(dq, focus));
+        }
+    }
+    let radius = max(c0, spill * 0.8);
+    if radius < 0.75 {
+        return sharp;
+    }
+    var sum = sharp;
+    var wsum = 1.0;
+    let rot = hash13(vec3f(ip, g.frame.z % 7.0)) * 6.2831853;
+    for (var i = 0; i < 24; i++) {
+        let r = sqrt((f32(i) + 0.5) / 24.0) * radius;
+        let a = f32(i) * 2.3999632 + rot;
+        let q = ip + vec2f(cos(a), sin(a)) * r;
+        let dq = dist_at(q);
+        let cq = coc(dq, focus);
+        var w: f32;
+        if dq < d0 - 0.05 * d0 {
+            w = smoothstep(r - 1.0, r + 0.5, cq);
+        } else {
+            w = smoothstep(r - 1.0, r + 0.5, min(c0, cq + c0 * 0.5));
+        }
+        sum += textureSampleLevel(t_hdr, lin, q * g.screen.zw, 0.0).rgb * w;
+        wsum += w;
+    }
+    return sum / wsum;
+}
 
 const BLOOM_LEVELS = 6.0;
 const ANA_LEVELS = 5.0;
@@ -107,6 +167,10 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         color = hdr(ip);
     }
 
+    if g.lens.x > 0.0 {
+        color = depth_of_field(ip, color);
+    }
+
     // Tilt shift: the further from the horizontal focus band, the blurrier.
     let blur = smoothstep(0.24, 0.5, abs(uv.y - 0.5)) * g.style_c.y;
     if blur > 0.02 {
@@ -191,6 +255,14 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         let d = length(frag.xy - g.output.xy * 0.5);
         color = mix(color, vec3f(0.05), smoothstep(ch + 2.0, ch + 1.0, d) * 0.8);
         color = mix(color, vec3f(1.0), smoothstep(ch + 0.5, ch - 0.5, d));
+    }
+
+    // Cinema bars.
+    if g.lens.z > 0.0 {
+        let bar = max(0.0, (g.output.y - g.output.x / g.lens.z) * 0.5);
+        if frag.y < bar || frag.y > g.output.y - bar {
+            return vec4f(0.0, 0.0, 0.0, 1.0);
+        }
     }
 
     // A little dither hides banding in the sky.

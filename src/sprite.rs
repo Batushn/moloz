@@ -743,7 +743,8 @@ pub struct Sprite {
     /// Animation speed multiplier.
     pub speed: f32,
     pub(crate) anim: usize,
-    pub(crate) time: f32,
+    /// Seconds into the current animation (set it to start a sprite part-way through).
+    pub time: f32,
     pub(crate) prev_pos: Vec3,
     pub(crate) last_stamp: Option<CellBox>,
     pub(crate) stamp_key: Option<(IVec3, usize, bool)>,

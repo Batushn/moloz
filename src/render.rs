@@ -106,6 +106,7 @@ struct Globals {
     gi_grid: [f32; 4],
     gi_update: [f32; 4],
     precip: [f32; 4],
+    lens: [f32; 4],
 }
 
 /// Must match `Light` in shaders/common.wgsl.
@@ -641,7 +642,7 @@ impl Renderer {
             taa: layout("taa", &[tex2d(0, NF), tex2d(1, FL), tex2d(2, DT), tex2d(3, NF)]),
             src: layout("source", &[tex2d(0, FL)]),
             exposure: layout("exposure", &[tex2d(0, FL), tex2d(1, NF)]),
-            post: layout("post", &[tex2d(0, FL), tex2d(1, FL), tex2d(2, FL), tex2d(3, FL), tex2d(4, NF), tex2d(5, FL)]),
+            post: layout("post", &[tex2d(0, FL), tex2d(1, FL), tex2d(2, FL), tex2d(3, FL), tex2d(4, NF), tex2d(5, FL), tex2d(6, NF)]),
         };
         let sprite_layout = layout("sprite atlas", &[tex2d(0, NF)]);
         let gi_layout = layout(
@@ -1149,8 +1150,8 @@ impl Renderer {
                 group(device, "exposure 1", &l.exposure, &[&bloom[BLOOM_LEVELS - 1], &exposure[0]]),
             ],
             post_bind: [
-                group(device, "post 0", &l.post, &[&hist[0], &bloom[0], &bloom[2], &ana[0], &exposure[0], &precip]),
-                group(device, "post 1", &l.post, &[&hist[1], &bloom[0], &bloom[2], &ana[0], &exposure[1], &precip]),
+                group(device, "post 0", &l.post, &[&hist[0], &bloom[0], &bloom[2], &ana[0], &exposure[0], &precip, &dist]),
+                group(device, "post 1", &l.post, &[&hist[1], &bloom[0], &bloom[2], &ana[0], &exposure[1], &precip, &dist]),
             ],
             albedo,
             normal,
@@ -1581,6 +1582,7 @@ impl Renderer {
             gi: [gi.dims.x as f32, gi.dims.y as f32, gi.dims.z as f32, if gi_on { style.gi } else { 0.0 }],
             gi_grid: gi.origin.extend(gi.spacing).to_array(),
             gi_update: [style.gi_rays.clamp(4.0, 64.0).round(), gi.period as f32, if warming { 1.0 / (self.gi_warm + 1) as f32 } else { 0.1 }, warming as u32 as f32],
+            lens: [style.dof.max(0.0), style.focus.max(0.0), style.letterbox.max(0.0), 0.0],
             precip: [precip(wt.rain, MAX_RAIN), precip(wt.snow, MAX_SNOW), (clouds_on && !self.clouds_were_on) as u32 as f32, (style.pixel_height > 0.0) as u32 as f32],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));

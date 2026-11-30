@@ -39,6 +39,10 @@ hand-drawn).
 
 - `world.load_sprite`, `world.add_sprite(sheet, pos)`, `world.sprites.play(id, "walk")`,
   set `pos` / `facing` / `speed` each frame; the engine advances animation time.
+- `SideScroller::spawn(world, sheet, feet, SideConfig { .. })` + `update(engine, dt)` is a
+  complete 2.5D character using the preset animation names.
+- Generating sprites from code is often easier than typing rows: see
+  `../games/siginak/assets/gen.py` (shape helpers writing the JSON; a hand-drawn head).
 - Sprites are cards in the x-y plane: a 2.5D game keeps its gameplay at z = 0 and the
   camera looking down −z (`yaw 0`). Use `world.physics.lock_character_2d` and
   `world.lock_2d(body)` to keep physics in the plane.

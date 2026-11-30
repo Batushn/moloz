@@ -170,6 +170,13 @@ pub struct Style {
     /// How many rain streaks / snow flakes are drawn (1 = full, 0 = none; splashes and wet
     /// surfaces stay).
     pub precipitation: f32,
+    /// Depth of field: things nearer or further than `focus` blur like through a real lens
+    /// (0 = off, 1 = cinematic, 2 = macro). Foreground blur spills over what is behind it.
+    pub dof: f32,
+    /// Distance in metres that is sharp (0 = whatever is under the screen centre).
+    pub focus: f32,
+    /// Black bars for a cinema aspect ratio (e.g. 2.39; 0 = none). The UI draws over them.
+    pub letterbox: f32,
     /// Pixel-art mode: the 3D image is rendered this many pixels tall (e.g. 360) and blown up
     /// with hard pixel edges; the camera does not jitter (TAA still smooths noise). 0 = off.
     /// Overrides `render_scale`. The UI stays sharp.
@@ -261,6 +268,9 @@ impl Default for Style {
             clouds: 1.0,
             precipitation: 1.0,
             pixel_height: 0.0,
+            dof: 0.0,
+            focus: 0.0,
+            letterbox: 0.0,
             debug: 0.0,
         }
     }

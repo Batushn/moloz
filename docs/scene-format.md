@@ -138,6 +138,10 @@ Every shape takes an optional `pattern` that mixes in a second material:
 | `rt_reflections` | 1 | reflections that miss on screen are traced through the voxel world |
 | `clouds` | 1 | 0 = flat clouds only, 0.5 = cheaper, 1 = full volumetric, 2 = finest |
 | `precipitation` | 1 | share of rain streaks / snowflakes drawn |
+| `dof` | 0 | depth of field strength (1 = cinematic) |
+| `focus` | 0 | sharp distance in metres (0 = what is under the screen centre) |
+| `letterbox` | 0 | cinema bars for this aspect ratio (e.g. 2.39) |
+| `pixel_height` | 0 | pixel-art mode: render this many pixels tall, blow up with hard edges |
 | `debug` | 0 | 1 = lighting only, 2 = normals, 3 = fog, 4 = distance, 5 = GI only |
 
 `scenes/cozy.json` uses all of these for a soft pastel diorama look.

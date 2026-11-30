@@ -161,11 +161,13 @@ fn fs(@builtin(position) frag: vec4f) -> Out {
         if nl <= 0.0 {
             continue;
         }
-        var vis = 1.0;
-        if lights[i].color.w > 0.5 {
-            vis = visible(start, ld, max(li.w - vs * 2.5, 0.0), 0, 128);
+        let lit = li.rgb * nl * brdf(n, v, ld, rough, f0, diffuse);
+        // Shadow rays only for light that would show.
+        if lights[i].color.w > 0.5 && luma(lit) > 0.002 {
+            color += lit * visible(start, ld, max(li.w - vs * 2.5, 0.0), 0, 128);
+        } else if lights[i].color.w <= 0.5 {
+            color += lit;
         }
-        color += li.rgb * vis * nl * brdf(n, v, ld, rough, f0, diffuse);
     }
 
     // Light from all around: the GI probes (sky plus bounced light) or the flat sky light,

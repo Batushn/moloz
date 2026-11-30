@@ -85,7 +85,7 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
 
         var sun_vis = cloud_shadow(p);
         if sun_vis > 0.02 {
-            sun_vis *= visible(p, L, 40.0, 2, 24);
+            sun_vis *= visible_or(p, L, 40.0, 2, 32, 0.0);
         }
         // Fog in a dark room is lit by the room, not by the open sky.
         var ambient = flat_ambient;
@@ -109,7 +109,8 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
                 continue;
             }
             var vis = 1.0;
-            if lights[j].color.w > 0.5 {
+            // Shadow rays only where this light adds something visible.
+            if lights[j].color.w > 0.5 && luma(li.rgb) * strength > 0.004 / max(dens, 1e-4) * 0.01 {
                 // Lights with shadows cast them through the fog too: beams cut by pillars
                 // and by whoever stands in them.
                 vis = visible(p, (lights[j].pos_range.xyz - p) / li.w, max(li.w - g.occ_origin.w * 2.0, 0.0), 1, 32);
