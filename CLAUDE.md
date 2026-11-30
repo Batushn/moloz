@@ -16,6 +16,7 @@ general enough for other games.
 | `src/volume.rs` | `Volume`: dense 3D grid of material ids. Fill, carve, connected pieces, ray walk. |
 | `src/material.rs` | `Material`, `Palette` (id 0 = empty, 1..=255 = materials). |
 | `src/world.rs` | `World`: bodies, `raycast`, `carve_sphere`, `explode`, `step`. **The gameplay API.** |
+| `src/structure.rs` | Structural physics: what holds what up, overloads, tipping, plastic hinges, dents, `impact`, `blast`. |
 | `src/physics.rs` | The only file that talks to rapier3d. |
 | `src/occupancy.rs` | World-wide solid/empty grid with mips, used for shadows and AO. |
 | `src/env.rs` | `Environment` (sun, sky, haze, volumetric fog), `Water`, `Style` (post-processing and art knobs). |
@@ -37,7 +38,7 @@ general enough for other games.
 
 ```sh
 cargo build --release
-cargo test                                         # volume logic, loose pieces
+cargo test --release                               # volume logic, loose pieces, structures
 cargo run --release --example viewer               # window: WASD, mouse, LMB break, RMB throw, E explode
 cargo run --release --example viewer -- scenes/cozy.json
 ```
@@ -64,18 +65,22 @@ pass** plus the whole GPU frame, and the worst update / GPU frame with its frame
 an event like `--do "40: blast X Y Z"` inside the bench to catch hitches). Use it before and
 after any rendering or destruction change. Screenshots render 24 warm-up frames first so TAA
 and auto exposure settle; `--live` instead draws every simulated frame (TAA in motion).
-`MOLOZ_SLOW=1` prints any physics step slower than 8 ms. `MOLOZ_TRACE=1` (window) prints
+`MOLOZ_SLOW=1` prints any physics step slower than 8 ms. `MOLOZ_STRUCT=1` prints structural
+decisions (what fell, why, neck sizes, hinge bend and force); `MOLOZ_IMPACTS=1` prints every
+impact the engine turned into damage. `MOLOZ_TRACE=1` (window) prints
 every 2 s where frame time goes: tick, swapchain acquire, render (CPU), present, GPU frame.
 Windowed frame rate on Wayland is capped by the monitor the window lands on, even with
 `--novsync`, and an idle-ish GPU clocks down; judge GPU cost by `--bench` headless.
 
 Commands (`Engine::command` in `app.rs`): `cam X Y Z YAW PITCH`, `look X Y Z`,
 `carve X Y Z RADIUS [POWER]`, `shoot RADIUS [POWER]`, `explode X Y Z RADIUS STRENGTH`,
-`style KEY VALUE`, `env KEY VALUE`, `click X Y` (press the left button at a pixel for one frame), `info`. Add new ones there when a feature needs scripting.
+`style KEY VALUE`, `env KEY VALUE`, `click X Y` (press the left button at a pixel for one frame), `info`,
+`fallen` (lists dynamic bodies that are not debris: what came down). `style debug 1..4`
+shows lighting only, normals, fog or distance. Add new ones there when a feature needs scripting.
 A game adds its own by implementing `Game::command` (see `../games/CLAUDE.md` for theirs).
 
 Reference numbers (RTX 3070): viewer demo at 1280×720 ≈ 1.5 ms GPU; showcase at 1920×1080
-≈ 7.3 ms GPU per frame (fog 1.7, lighting 1.7 with 2 shadow rays, reflect 0.9); forest
+≈ 7.3 ms GPU per frame (fog ≈ 1.0, lighting 1.7 with 2 shadow rays, reflect 0.9); forest
 island (226 bodies, 4.3 M voxels) at 1600×900 ≈ 4.5 ms GPU, built in 0.5 s.
 
 ## Conventions
@@ -110,7 +115,8 @@ Deferred, HDR, physically based. In order (see the top of `render.rs`):
 6. **Volumetric** (half size): ray-marched fog with sun shafts (coarse occupancy shadows),
    sky light and lights. Under water it becomes murk.
 7. **Composite**: haze, under-water absorption, fog; outline ink is computed here and
-   carried in alpha.
+   carried in alpha. Haze blends towards `sky_base` (the sky **without** the sun disc):
+   mixing in `sky()` made the sun shine through walls in hazy distance.
 8. **Particles**: sorted soft sprites, lit per particle; premultiplied alpha so smoke and
    additive glow share one pipeline.
 9. **TAA**: jittered camera; bodies write motion vectors in the G-buffer (from last frame's
@@ -180,6 +186,41 @@ pieces under `min_debris_voxels` are deleted.
 - `World::scorch(center, radius)` blackens exposed surfaces (each material gets a
   `"<name>#burnt"` twin). `World::set_scale` is for drawing only.
 
+## Structural physics
+
+Off unless a game sets `world.foundation_level` (a height in metres). Then:
+
+- **Foundations** are static bodies whose bottom is below `foundation_level` (anchored in
+  the ground), plus anything `set_foundation(id, true)` marks (`add_chunked` marks its
+  chunks). `set_foundation(id, false)` makes a body that merely stands on the ground.
+- Every other static body must be held up through a chain of touching static bodies down
+  to a foundation, or it falls. Call `world.settle_all()` once after building the level;
+  later checks run by themselves around every change (`settle`).
+- **Loads**: a body carries its own weight, what rests on it (shared between its
+  supports) and what hangs from it. Contacts below carry compression, contacts beside and
+  above carry tension and bending; capacities scale with contact area, material `strength`,
+  the `behavior` factors (`structural_factors`) and `world.structural_strength`.
+  Separate bodies hanging from each other only hold light things (`BOND`).
+- **Tipping**: a body that only rests on things (nothing beside it, nothing shared resting
+  on top) falls over when its centre of mass leaves the area it stands on.
+- **Necks**: after a cut, a piece of the same body held only by a thin neck (found by a
+  min-cut, `neck_cut`) holds, snaps (brittle: the crack crumbles, the piece falls) or bends:
+  metal and wood become a dynamic piece on a plastic hinge (`add_hinge`: a joint whose motor
+  resists up to the yield torque, so it bends slowly and stops). Hinges break past
+  `max_bend` (wood ≈ 17°) or `max_force`.
+- **Impacts**: contact force events give the point; the jolt (mass × change of velocity)
+  gives the damage, divided by `impact_resistance` and by the hitter's footprint. Metal
+  dents (`dent` pushes voxels in, growing the body if needed), brittle stuff carves and
+  shatters. Dynamic loads resting on static bodies are re-checked every 20 steps.
+- Gameplay API: `world.impact(at, dir, power)` for bullets, `world.blast(at, radius,
+  strength)` for explosions (carve, scorch, push, dents, then settle), `world.dent`.
+  `max_debris` caps loose debris bodies (oldest go first).
+
+Tuning: strengths are game-scale, not real MPa. `../games/lab` has one station per
+behaviour (beams in walls, a pavilion, loaded steel and wood shelves, plates to shoot, a
+hut to drop blocks on, a free-standing steel tower) and the unit tests in `structure.rs`
+lock in the basics: floating falls, off-balance tips, steel bends, wood snaps.
+
 ## Procedural worlds
 
 `procgen.rs` has the building blocks; `../games/forest` is the worked example (biomes from
@@ -203,5 +244,7 @@ temperature/moisture noise, chunked terrain, parallel tree growth). Rules learne
 - Light from emissive voxels does not spread; place a `Light` next to glowing things.
 - Voxel normals are axis-aligned, so curved mirror surfaces look blocky; flat ones reflect well.
 - The water surface is one plane per world.
-- Not built yet: MagicaVoxel `.vox` import, save files, networking, sound, joints,
+- Bending is a single kink at the hinge, not a smooth curve; a bent piece stays one rigid body.
+- Structural checks treat static bodies as unrotated; centres of mass assume uniform density.
+- Not built yet: MagicaVoxel `.vox` import, save files, networking, sound,
   quality presets beyond `render_scale`.

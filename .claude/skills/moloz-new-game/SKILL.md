@@ -74,6 +74,12 @@ fn main() -> Result<()> {
   loop (skill `moloz-verify`) can drive it without a window.
 - Static bodies: unrotated, positioned on multiples of the voxel size, at most 512 voxels
   per axis. Make a material's `strength` high for things that must not break.
+- For buildings that should stand, bend and collapse believably, turn on structural physics:
+  `world.foundation_level = 0.05` (top of the ground), give materials a `Behavior`
+  (`.behave(Behavior::Metal)`, …; metallic ones are metal already), build the level, then
+  `world.settle_all()`. Use `world.impact(at, dir, power)` for bullets and
+  `world.blast(at, radius, strength)` for explosions. See "Structural physics" in `CLAUDE.md`
+  and `../games/lab` for a worked example.
 - Use `FirstPerson` for first-person movement, `procgen` for noise and shapes,
   `world.particles` presets for effects, `world.lights` for light, `World::scorch` for marks.
 - If a game needs something general that the engine lacks, add it to the engine (with

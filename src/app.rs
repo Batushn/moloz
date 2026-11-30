@@ -181,6 +181,16 @@ impl Engine {
                 self.release_click = true;
                 Ok(String::new())
             }
+            "fallen" => {
+                // Every dynamic body that is not plain debris: what fell or bent.
+                let list: Vec<String> = self
+                    .world
+                    .bodies()
+                    .filter(|(_, b)| b.dynamic && b.name != "debris" && b.phys_handle().is_some())
+                    .map(|(id, b)| format!("{}#{id}@{:.1},{:.1},{:.1}", b.name, b.pos.x, b.pos.y, b.pos.z))
+                    .collect();
+                Ok(format!("{} bodies: {}", list.len(), list.join(" ")))
+            }
             "info" => {
                 let (mut voxels, mut dynamic) = (0, 0);
                 for (_, b) in self.world.bodies() {
@@ -189,7 +199,7 @@ impl Engine {
                 }
                 Ok(format!("{} bodies ({dynamic} dynamic), {voxels} voxels", self.world.body_count()))
             }
-            other => bail!("unknown command '{other}'. known: cam, look, carve, shoot, explode, style, env, click, info"),
+            other => bail!("unknown command '{other}'. known: cam, look, carve, shoot, explode, style, env, click, info, fallen"),
         }
     }
 

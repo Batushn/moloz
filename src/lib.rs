@@ -20,6 +20,7 @@ pub mod scene;
 pub mod ui;
 pub mod controller;
 pub mod procgen;
+mod structure;
 
 /// Everything a game usually needs: `use moloz::prelude::*;`
 pub mod prelude {
@@ -31,7 +32,7 @@ pub mod prelude {
     pub use crate::particles::{Emitter, Particle, Preset};
     pub use crate::material::hex_to_linear;
     pub use crate::input::{Input, Key, MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT};
-    pub use crate::material::{Material, Palette};
+    pub use crate::material::{Behavior, Material, Palette};
     pub use crate::scene::SceneFile;
     pub use crate::ui::Ui;
     pub use crate::volume::Volume;

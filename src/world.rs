@@ -14,7 +14,9 @@ use crate::light::Light;
 use crate::material::Palette;
 use crate::particles::Particles;
 use crate::occupancy::{CellBox, Occupancy};
-use crate::physics::{PhysHandle, Physics};
+use crate::material::Behavior;
+use crate::physics::{PhysHandle, Physics, Surface};
+use crate::structure::{Hinge, NeckVerdict, Stats};
 use crate::volume::Volume;
 use glam::{IVec3, Quat, UVec3, Vec3};
 use std::collections::BTreeMap;
@@ -45,16 +47,31 @@ pub struct Body {
     pub scale: f32,
     /// Cells this body was last stamped into (dynamic bodies only).
     last_stamp: Option<CellBox>,
-    moved: bool,
+    pub(crate) moved: bool,
     /// Voxel boxes changed since the renderer last uploaded this body.
     pub(crate) dirty: Vec<(IVec3, IVec3)>,
     /// Number of solid voxels, kept up to date for buoyancy.
-    voxels: usize,
+    pub(crate) voxels: usize,
     /// Was partly under water last step (to splash once when it falls in).
     wet: bool,
+    /// Average density/strength and dominant behaviour of its materials.
+    pub(crate) stats: Stats,
+    /// Linear velocity before the last physics step (dynamic bodies), to measure hits.
+    pub(crate) prev_vel: Vec3,
+    /// Forces this static body to be (true) or not be (false) a foundation in structural
+    /// mode, whatever its height. `None` = decide by `World::foundation_level`.
+    pub foundation: Option<bool>,
+    /// `World::time` when it was added, and when it last took impact damage.
+    pub(crate) born: f32,
+    pub(crate) last_hit: f32,
 }
 
 impl Body {
+    /// False for ghosts (bodies without physics).
+    pub fn phys_handle(&self) -> Option<PhysHandle> {
+        self.phys
+    }
+
     /// World position of a point given in local voxel units.
     pub fn voxel_to_world(&self, voxel: Vec3, voxel_size: f32) -> Vec3 {
         self.pos + self.rot * (voxel * voxel_size)
@@ -113,6 +130,27 @@ pub struct World {
     pub water: Option<Water>,
     /// Smoke, fire, sparks… simulated in `step`.
     pub particles: Particles,
+    /// Structural mode: static bodies whose bottom (`pos.y`) is above this height are not
+    /// anchored by their own bottom layer but must rest on (or hang from) other static
+    /// bodies, carry their weight through the contact, and fall or bend when they cannot.
+    /// `f32::NEG_INFINITY` (default) turns it off: every static body holds itself up.
+    pub foundation_level: f32,
+    /// How hard a hit must be to break things: impulse (N·s) per unit of material strength.
+    /// Lower = more fragile world. `f32::INFINITY` turns impact damage off.
+    pub impact_resistance: f32,
+    /// More dynamic debris bodies than this and the smallest resting ones crumble away.
+    pub max_debris: usize,
+    /// Multiplies how much weight and leverage structures carry (structural mode and necks).
+    /// 1 = default game-scale strength; 3 = sturdy; 0.3 = rickety.
+    pub structural_strength: f32,
+    /// Seconds simulated so far.
+    pub time: f32,
+    pub(crate) hinges: Vec<Hinge>,
+    /// Static bodies changed since the last structural check.
+    pub(crate) unsettled: Vec<BodyId>,
+    /// Weight dynamic bodies put on static ones in the last step: (newtons, force-weighted point).
+    pub(crate) loads: std::collections::HashMap<BodyId, (f32, Vec3)>,
+    pub(crate) steps: u64,
 }
 
 impl World {
@@ -135,6 +173,15 @@ impl World {
             lights: Vec::new(),
             water: None,
             particles: Particles::default(),
+            foundation_level: f32::NEG_INFINITY,
+            impact_resistance: 900.0,
+            max_debris: 300,
+            structural_strength: 1.0,
+            time: 0.0,
+            hinges: Vec::new(),
+            unsettled: Vec::new(),
+            loads: std::collections::HashMap::new(),
+            steps: 0,
         }
     }
 
@@ -150,6 +197,22 @@ impl World {
         self.bodies.iter().map(|(&id, b)| (id, b))
     }
 
+    pub(crate) fn bodies_remove(&mut self, id: BodyId) -> Option<Body> {
+        self.bodies.remove(&id)
+    }
+
+    pub(crate) fn bodies_insert(&mut self, id: BodyId, body: Body) {
+        self.bodies.insert(id, body);
+    }
+
+    pub(crate) fn bodies_get_mut(&mut self, id: BodyId) -> Option<&mut Body> {
+        self.bodies.get_mut(&id)
+    }
+
+    pub(crate) fn static_dirty_push(&mut self, b: (Vec3, Vec3)) {
+        self.static_dirty.push(b);
+    }
+
     pub(crate) fn body_mut_internal(&mut self, id: BodyId) -> &mut Body {
         self.bodies.get_mut(&id).expect("body exists")
     }
@@ -163,17 +226,45 @@ impl World {
         self.bodies.iter().find(|(_, b)| b.name == name).map(|(&id, _)| id)
     }
 
-    fn density_of(&self, volume: &Volume) -> f32 {
-        let (mut sum, mut n) = (0.0f64, 0u32);
-        volume.for_each_solid(|_, m| {
-            sum += self.palette.get(m).map_or(800.0, |m| m.density) as f64;
-            n += 1;
-        });
-        if n == 0 {
-            800.0
-        } else {
-            (sum / n as f64) as f32
+    /// Averages over a volume's materials: density, strength, friction, bounce, and the
+    /// behaviour most of its voxels have.
+    pub(crate) fn stats_of(&self, volume: &Volume) -> Stats {
+        let mut by_id = [0u32; 256];
+        volume.for_each_solid(|_, m| by_id[m as usize] += 1);
+        let (mut n, mut density, mut strength, mut friction, mut bounce) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let mut kinds = [0u32; 5];
+        for (id, &count) in by_id.iter().enumerate().skip(1) {
+            if count == 0 {
+                continue;
+            }
+            let c = count as f64;
+            let m = self.palette.get(id as u8);
+            density += c * m.map_or(800.0, |m| m.density) as f64;
+            strength += c * m.map_or(1.0, |m| m.strength) as f64;
+            friction += c * m.map_or(0.8, |m| m.friction_value()) as f64;
+            bounce += c * m.map_or(0.05, |m| m.bounce_value()) as f64;
+            let k = m.map_or(Behavior::Brittle, |m| m.kind());
+            kinds[k as usize] += count;
+            n += c;
         }
+        if n == 0.0 {
+            return Stats::default();
+        }
+        let kind = [Behavior::Brittle, Behavior::Wood, Behavior::Metal, Behavior::Soft]
+            .into_iter()
+            .max_by_key(|k| kinds[*k as usize])
+            .unwrap_or(Behavior::Brittle);
+        Stats {
+            density: (density / n) as f32,
+            strength: (strength / n) as f32,
+            friction: (friction / n) as f32,
+            bounce: (bounce / n) as f32,
+            kind,
+        }
+    }
+
+    pub(crate) fn surface(stats: &Stats, id: BodyId) -> Surface {
+        Surface { friction: stats.friction, bounce: stats.bounce, user: id }
     }
 
     /// Adds a body. Returns `None` when the volume has no solid voxels.
@@ -181,15 +272,20 @@ impl World {
         if volume.is_empty() {
             return None;
         }
-        let density = self.density_of(&volume);
-        let phys = self.physics.add(&volume, self.voxel_size, pos, rot, dynamic, density);
         let id = self.next_id;
         self.next_id += 1;
+        let stats = self.stats_of(&volume);
+        let phys = self.physics.add(&volume, self.voxel_size, pos, rot, dynamic, stats.density, Self::surface(&stats, id));
         let voxels = volume.count();
         let body = Body {
             dirty: Vec::new(),
             voxels,
             wet: false,
+            stats,
+            prev_vel: Vec3::ZERO,
+            foundation: None,
+            born: self.time,
+            last_hit: -1.0,
             scale: 1.0,
             name: name.into(),
             volume,
@@ -234,6 +330,11 @@ impl World {
             dirty: Vec::new(),
             voxels,
             wet: false,
+            stats: Stats::default(),
+            prev_vel: Vec3::ZERO,
+            foundation: None,
+            born: self.time,
+            last_hit: -1.0,
             scale: 1.0,
         };
         self.bodies.insert(id, body);
@@ -259,6 +360,14 @@ impl World {
     pub fn set_scale(&mut self, id: BodyId, scale: f32) {
         if let Some(b) = self.bodies.get_mut(&id).filter(|b| b.phys.is_none()) {
             b.scale = scale;
+        }
+    }
+
+    /// Marks a static body as a foundation (holds itself up by its bottom layer) or as a
+    /// structure that must be supported, overriding `foundation_level`.
+    pub fn set_foundation(&mut self, id: BodyId, foundation: bool) {
+        if let Some(b) = self.bodies.get_mut(&id) {
+            b.foundation = Some(foundation);
         }
     }
 
@@ -295,12 +404,13 @@ impl World {
                 }
             } else {
                 self.static_dirty.push(self.world_box(&body));
+                self.unsettled.push(id);
             }
         }
     }
 
     /// Axis-aligned world box around a body.
-    fn world_box(&self, body: &Body) -> (Vec3, Vec3) {
+    pub(crate) fn world_box(&self, body: &Body) -> (Vec3, Vec3) {
         let size = body.volume.size().as_vec3() * self.voxel_size;
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for i in 0..8 {
@@ -393,6 +503,8 @@ impl World {
         let velocity = if dynamic { self.physics.velocity(phys) } else { (Vec3::ZERO, Vec3::ZERO) };
         let mut gone: Vec<IVec3> = removed.to_vec();
         let mut pieces = Vec::new();
+        let mut hinged = Vec::new();
+        let mut split = Vec::new();
         if dynamic {
             // Dynamic bodies are small: label every piece and keep the biggest.
             let (mut comps, labels) = body.volume.components();
@@ -405,11 +517,13 @@ impl World {
                 }
             }
         } else {
-            // Static bodies can be huge: only search around the hole for pieces that no
-            // longer reach the bottom layer.
-            let mut loose = body.volume.loose_pieces(removed, 150_000);
+            // Static bodies can be huge: only search around the hole for pieces that are no
+            // longer held: by the bottom layer, or in structural mode by other static bodies.
+            let foundation = self.is_foundation(&body);
+            let held = self.holds(id, &body);
+            let mut loose = body.volume.loose_pieces_with(removed, 150_000, |p| held(p), |_| false);
             let left = body.voxels.saturating_sub(removed.len());
-            if !loose.is_empty() && loose.iter().map(|p| p.voxels.len()).sum::<usize>() >= left {
+            if foundation && !loose.is_empty() && loose.iter().map(|p| p.voxels.len()).sum::<usize>() >= left {
                 // Nothing reaches the bottom any more (or never did): the biggest piece stays.
                 loose.sort_by_key(|p| std::cmp::Reverse(p.voxels.len()));
                 loose.remove(0);
@@ -423,6 +537,57 @@ impl World {
                 }
                 if piece.voxels.len() >= self.min_debris_voxels {
                     pieces.push((vol, piece.min));
+                }
+            }
+            drop(held);
+            // A structure cut in two keeps both halves, but as separate bodies: whether each
+            // half is still held up is then decided between bodies (`settle`), so two pieces
+            // cannot hold each other up in mid-air.
+            if !foundation {
+                let cells = body.volume.size();
+                if (cells.x * cells.y * cells.z) < 3_000_000 {
+                    let (mut comps, labels) = body.volume.components();
+                    if comps.len() > 1 {
+                        comps.sort_by_key(|c| std::cmp::Reverse(c.count));
+                        for c in comps.iter().skip(1) {
+                            let piece = body.volume.extract(c, &labels);
+                            piece.for_each_solid(|p, _| gone.push(p + c.min));
+                            split.push((piece, c.min));
+                        }
+                    }
+                }
+            }
+            // Pieces still attached, but only by a thin neck: heavy ones snap or bend.
+            let necks = self.weak_necks(id, &body, removed);
+            for neck in necks {
+                match self.neck_verdict(&body, &neck) {
+                    NeckVerdict::Holds => {}
+                    NeckVerdict::Snaps => {
+                        for &p in &neck.crack {
+                            body.volume.set(p, 0);
+                            gone.push(p);
+                        }
+                        self.crack_effects(&body, &neck.crack);
+                        let mut vol = Volume::new((neck.piece.max - neck.piece.min + 1).as_uvec3());
+                        for &p in &neck.piece.voxels {
+                            vol.set(p - neck.piece.min, body.volume.get(p));
+                            body.volume.set(p, 0);
+                            gone.push(p);
+                        }
+                        if neck.piece.voxels.len() >= self.min_debris_voxels {
+                            pieces.push((vol, neck.piece.min));
+                        }
+                    }
+                    NeckVerdict::Bends { yield_torque, max_bend, max_force } => {
+                        let mut vol = Volume::new((neck.piece.max - neck.piece.min + 1).as_uvec3());
+                        for &p in &neck.piece.voxels {
+                            vol.set(p - neck.piece.min, body.volume.get(p));
+                            body.volume.set(p, 0);
+                            gone.push(p);
+                        }
+                        let at = body.voxel_to_world(neck.centre, vs);
+                        hinged.push((vol, neck.piece.min, at, yield_torque, max_bend, max_force));
+                    }
                 }
             }
         }
@@ -454,11 +619,12 @@ impl World {
             }
         } else {
             if dynamic {
-                let density = self.density_of(&body.volume);
-                self.physics.rebuild(&mut phys, &body.volume, vs, density);
+                body.stats = self.stats_of(&body.volume);
+                self.physics.rebuild(&mut phys, &body.volume, vs, body.stats.density, Self::surface(&body.stats, id));
                 body.phys = Some(phys);
             } else {
                 self.physics.remove_voxels(phys, &gone);
+                self.unsettled.push(id);
             }
             self.bodies.insert(id, body);
         }
@@ -467,6 +633,22 @@ impl World {
             let piece_pos = pos + rot * (min.as_vec3() * vs);
             if let Some(new_id) = self.add_body("debris", piece, piece_pos, rot, true) {
                 self.set_velocity(new_id, velocity.0, velocity.1);
+                new_bodies.push(new_id);
+            }
+        }
+        for (piece, min) in split {
+            let piece_pos = pos + rot * (min.as_vec3() * vs);
+            let name = self.bodies.get(&id).map_or("piece".to_string(), |b| b.name.clone());
+            if let Some(new_id) = self.add_body(&name, piece, piece_pos, rot, false) {
+                self.unsettled.push(new_id);
+            }
+        }
+        for (piece, min, at, yield_torque, max_bend, max_force) in hinged {
+            let piece_pos = pos + rot * (min.as_vec3() * vs);
+            if let Some(new_id) = self.add_body("bent", piece, piece_pos, rot, true) {
+                if self.bodies.contains_key(&id) {
+                    self.hinge(new_id, id, at, yield_torque, max_bend, max_force);
+                }
                 new_bodies.push(new_id);
             }
         }
@@ -635,6 +817,8 @@ impl World {
 
     /// Advances physics by `dt` seconds and syncs body transforms.
     pub fn step(&mut self, dt: f32) {
+        self.time += dt;
+        self.settle();
         self.buoyancy(dt);
         {
             let (occ, water) = (&self.occupancy, &self.water);
@@ -643,6 +827,11 @@ impl World {
                 |p| occ.solid_at(p),
                 |p| water.as_ref().is_some_and(|w| p.y < w.level && w.covers(p.x, p.z)),
             );
+        }
+        for body in self.bodies.values_mut().filter(|b| b.dynamic) {
+            if let Some(h) = body.phys {
+                body.prev_vel = self.physics.velocity(h).0;
+            }
         }
         self.physics.step(dt);
         let mut dead = Vec::new();
@@ -661,6 +850,13 @@ impl World {
         for id in dead {
             self.remove_body(id);
         }
+        self.impacts(dt);
+        self.steps += 1;
+        if self.steps % 20 == 0 {
+            self.check_loads();
+        }
+        self.update_hinges(dt);
+        self.limit_debris();
     }
 
     /// Brings the occupancy grid up to date with every change since the last call.

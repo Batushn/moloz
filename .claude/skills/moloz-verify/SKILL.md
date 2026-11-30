@@ -20,7 +20,8 @@ success says nothing about pictures. Crop and enlarge (Python PIL) to inspect no
 - `--live`: draws every simulated frame instead, so TAA sees real motion (slower).
 - Engine commands: `cam X Y Z YAW PITCH`, `look X Y Z`, `carve X Y Z R [POWER]`,
   `shoot R [POWER]`, `explode X Y Z R STRENGTH`, `style KEY VALUE`, `env KEY VALUE`,
-  `click X Y`, `info`. Games add their own (`status`, camera placement, …).
+  `click X Y`, `info`, `fallen`, `style debug 1..4` (lighting, normals, fog, distance).
+  Games add their own (`status`, camera placement, …).
 - A game whose controller overrides the camera needs its own fixed-camera command
   (`path`, `view`); the engine's `cam` is overwritten each frame by such games.
 
@@ -41,6 +42,23 @@ frames continue counting after `--frames`).
 - Windowed fps on Wayland is capped by the monitor's refresh even with `--novsync`, and a
   lightly loaded GPU clocks down. Judge GPU cost from headless `--bench`.
 - Always compare before/after numbers and report both.
+
+## Check structures and impacts
+
+For anything that should stand, bend, break or fall (games with `world.foundation_level` set):
+
+```sh
+MOLOZ_STRUCT=1 BIN --shot shots/s.png --frames 300 --do "10: carve X Y Z R 10" --do "299: fallen"
+```
+
+- `fallen` lists dynamic bodies that are not debris: right after start it should list only
+  props meant to move. Anything else there means a level piece has no support or is
+  overloaded; `MOLOZ_STRUCT=1` says which and why (`has no path to a foundation`,
+  `is overloaded`, neck sizes, hinge bend and force every 15 steps).
+- `MOLOZ_IMPACTS=1` prints each impact that became damage (jolt, power, footprint).
+- A cut must really sever: a sphere on a square column leaves corner slivers, and rings or
+  braces next to the cut can keep the parts joined. Look at the PNG.
+- `cargo test --release` in the engine runs the structural unit tests.
 
 ## Window smoke test
 

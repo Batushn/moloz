@@ -51,6 +51,17 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     var color = textureLoad(t_scene, px, 0).rgb;
     let depth = textureLoad(t_depth, px, 0);
     let is_sky = depth >= 1.0;
+    let debug = i32(g.shadow_tint.w + 0.5);
+    if debug == 1 {
+        return vec4f(color, 0.0);
+    } else if debug == 2 {
+        return vec4f(textureLoad(t_normal, px, 0).xyz * 0.5 + 0.5, 0.0);
+    } else if debug == 3 {
+        return vec4f(textureSampleLevel(t_vol, lin, frag.xy * g.screen.zw, 0.0).rgb, 0.0);
+    } else if debug == 4 {
+        let gd = textureLoad(t_dist, px, 0).r;
+        return vec4f(vec3f(fract(gd / 10.0)), 0.0);
+    }
     let rd = pixel_ray(frag.xy);
     var d = 1e4;
     if !is_sky {
@@ -74,8 +85,9 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         color = color * absorb + g.water_deep.rgb * light * (1.0 - absorb);
     } else if !is_sky {
         let haze = 1.0 - exp(-d * g.sky_horizon.w);
+        // Haze takes the sky's colour but never the sun disc: the disc would show through walls.
         let dir = normalize(vec3f(rd.x, max(rd.y, 0.02), rd.z));
-        color = mix(color, sky(dir), haze);
+        color = mix(color, sky_base(dir), haze);
     }
 
     if g.fog_color.w > 0.5 {

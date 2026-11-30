@@ -155,6 +155,9 @@ pub struct Style {
     /// Fraction of the window's resolution the 3D image is rendered at, then upscaled
     /// (1 = native, 0.75 ≈ 1.8× fewer pixels, 0.5 = 4× fewer). The UI stays sharp.
     pub render_scale: f32,
+    /// Debug view instead of the picture: 0 = off, 1 = lit scene without fog or haze,
+    /// 2 = normals, 3 = volumetric fog light only, 4 = distance.
+    pub debug: f32,
 }
 
 impl Default for Style {
@@ -185,6 +188,7 @@ impl Default for Style {
             ssr: 1.0,
             crosshair: 0.0,
             render_scale: 1.0,
+            debug: 0.0,
         }
     }
 }

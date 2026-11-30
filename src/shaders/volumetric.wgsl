@@ -42,7 +42,8 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         }
     }
 
-    let steps = 14;
+    // Short rays (looking at something close) need fewer samples.
+    let steps = i32(clamp(max_d / 4.0, 6.0, 14.0));
     let jitter = ign(frag.xy);
     let L = g.to_sun.xyz;
     let phase_sun = phase_hg(dot(rd, L), select(g.fog.z, 0.3, under));

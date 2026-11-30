@@ -218,7 +218,8 @@ impl World {
     /// whole volume (0 = empty). Each chunk is cropped to the layers that hold voxels, so
     /// fill terrain from some depth below the surface up, not from the world floor: the
     /// lowest solid layer of each chunk anchors it (see `Volume::loose_pieces`).
-    /// `origin` is the world position (metres) of voxel (0, 0, 0). Returns the new bodies.
+    /// `origin` is the world position (metres) of voxel (0, 0, 0). Returns the new bodies,
+    /// which are marked as foundations for structural mode.
     pub fn add_chunked(&mut self, name: &str, origin: Vec3, size: UVec3, chunk: u32, f: impl Fn(IVec3) -> u8 + Sync) -> Vec<BodyId> {
         let (nx, nz) = (size.x.div_ceil(chunk), size.z.div_ceil(chunk));
         let jobs: Vec<(u32, u32)> = (0..nz).flat_map(|z| (0..nx).map(move |x| (x, z))).collect();
@@ -261,6 +262,8 @@ impl World {
         let mut ids = Vec::new();
         for (at, vol) in built {
             if let Some(id) = self.add_body(name, vol, origin + at.as_vec3() * vs, Quat::IDENTITY, false) {
+                // Terrain is only a shell over nothing: it must hold itself up.
+                self.set_foundation(id, true);
                 ids.push(id);
             }
         }

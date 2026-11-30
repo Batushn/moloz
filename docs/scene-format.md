@@ -38,6 +38,12 @@ Memory for `bounds` is about 2.1 bytes per voxel on the CPU and 1.15 on the GPU
 - `roughness` (default 0.8): 0 = mirror, 1 = matte. Glossy stone 0.2–0.4, polished metal 0.05–0.3.
 - `metallic` (default 0): 1 = metal; `color` is then the colour of its reflections
   (gold `#ffe29b`, copper `#e39a72`, steel `#a9adb2`, chrome `#eeeeee`).
+- `behavior` (default `"auto"`): how it acts as a structure and when hit: `"metal"` (dents,
+  bends on a plastic hinge, strong both ways), `"wood"` (bends a little, then snaps),
+  `"brittle"` (stone, brick, concrete, glass: carries weight on top, snaps when bent,
+  shatters), `"soft"` (barely holds anything). `"auto"` picks metal when `metallic` > 0.5,
+  soft when light and weak, brittle otherwise.
+- `friction` (default: from `behavior`), `bounce` (0..1, default: from `behavior`).
 - Density below 1000 floats in water.
 - At most 255 materials. `"empty"` is reserved and means "no voxel".
 
@@ -124,6 +130,7 @@ Every shape takes an optional `pattern` that mixes in a second material:
 | `ssr` | 1 | screen-space reflections |
 | `render_scale` | 1 | 3D resolution as a fraction of the window (0.5–1); the UI stays sharp |
 | `crosshair` | 0 | size in pixels of a dot at the screen centre |
+| `debug` | 0 | 1 = lighting only, 2 = normals, 3 = fog, 4 = distance |
 
 `scenes/cozy.json` uses all of these for a soft pastel diorama look.
 

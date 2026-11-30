@@ -28,7 +28,7 @@ struct Globals {
     style_e: vec4f,          // auto exposure, tonemap, ssr, crosshair size
     anamorphic_color: vec4f, // rgb
     outline_color: vec4f,    // rgb, w = angle one pixel covers (radians)
-    shadow_tint: vec4f,      // rgb
+    shadow_tint: vec4f,      // rgb, w = debug view (see Style::debug)
     output: vec4f,           // final image size: width, height, 1/width, 1/height (screen = output × render scale)
 }
 
@@ -167,10 +167,13 @@ fn under_water(p: vec3f) -> bool {
     return has_water() && p.y < g.water.x && water_covers(p.xz);
 }
 
-// Henyey-Greenstein phase function, scaled so that even scattering gives 1.
+// Henyey-Greenstein phase function, scaled so that even scattering gives 1. Blended with
+// even scattering and capped: a pure forward lobe turns shafts towards the sun into
+// blinding pillars that run straight at the viewer.
 fn phase_hg(cos_t: f32, aniso: f32) -> f32 {
     let g2 = aniso * aniso;
-    return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * aniso * cos_t, 1e-4), 1.5);
+    let hg = (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * aniso * cos_t, 1e-4), 1.5);
+    return min(mix(1.0, hg, 0.65), 3.5);
 }
 
 // Light `i` arriving at `p`: rgb = colour * strength, w = distance to the light (0 = out of reach).

@@ -1013,6 +1013,10 @@ impl Renderer {
         for id in ids {
             let body = world.body_mut_internal(id);
             let size = body.volume.size();
+            // A body that grew (dented metal) needs new GPU textures.
+            if self.bodies.get(&id).is_some_and(|g| g.voxels.size().width != size.x || g.voxels.size().height != size.y || g.voxels.size().depth_or_array_layers != size.z) {
+                self.bodies.remove(&id);
+            }
             let mut fresh = false;
             let gpu = self.bodies.entry(id).or_insert_with(|| {
                 fresh = true;
@@ -1208,7 +1212,7 @@ impl Renderer {
             style_e: [style.auto_exposure.clamp(0.0, 1.0), style.tonemap, style.ssr, style.crosshair],
             anamorphic_color: rgb(&style.anamorphic_color, 0.0),
             outline_color: rgb(&style.outline_color, pixel_angle),
-            shadow_tint: rgb(&style.shadow_tint, 0.0),
+            shadow_tint: rgb(&style.shadow_tint, style.debug),
             output: [self.output.0 as f32, self.output.1 as f32, 1.0 / self.output.0 as f32, 1.0 / self.output.1 as f32],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));

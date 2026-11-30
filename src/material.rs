@@ -2,6 +2,23 @@
 
 use serde::{Deserialize, Serialize};
 
+/// How a material fails and moves. `Auto` picks from the other properties: metallic → `Metal`,
+/// low density and weak → `Soft`, everything else → `Brittle`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Behavior {
+    #[default]
+    Auto,
+    /// Stone, brick, concrete, glass: holds a lot, then snaps or crumbles.
+    Brittle,
+    /// Bends a little under load, then splinters.
+    Wood,
+    /// Dents when hit, bends under load and only tears when it is badly overloaded.
+    Metal,
+    /// Dirt, sand, leaves, snow: no strength to speak of, crumbles.
+    Soft,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Material {
@@ -23,6 +40,19 @@ pub struct Material {
     /// 0 = stone, wood, plastic…; 1 = metal (its colour tints its reflections).
     #[serde(default)]
     pub metallic: f32,
+    /// How it breaks and bends (see `Behavior`).
+    #[serde(default)]
+    pub behavior: Behavior,
+    /// Surface friction; negative = pick from `behavior`.
+    #[serde(default = "minus_one")]
+    pub friction: f32,
+    /// Bounciness 0..1; negative = pick from `behavior`.
+    #[serde(default = "minus_one")]
+    pub bounce: f32,
+}
+
+fn minus_one() -> f32 {
+    -1.0
 }
 
 fn one() -> f32 {
@@ -37,7 +67,7 @@ fn default_density() -> f32 {
 
 impl Material {
     pub fn new(name: &str, color: &str) -> Self {
-        Self { name: name.into(), color: color.into(), emissive: 0.0, strength: 1.0, density: default_density(), roughness: default_roughness(), metallic: 0.0 }
+        Self { name: name.into(), color: color.into(), emissive: 0.0, strength: 1.0, density: default_density(), roughness: default_roughness(), metallic: 0.0, behavior: Behavior::Auto, friction: -1.0, bounce: -1.0 }
     }
 
     /// Colour as sRGB bytes. Falls back to magenta when the string is malformed.
@@ -65,6 +95,45 @@ impl Material {
     pub fn dense(mut self, density: f32) -> Self {
         self.density = density;
         self
+    }
+
+    pub fn behave(mut self, behavior: Behavior) -> Self {
+        self.behavior = behavior;
+        self
+    }
+
+    /// The behaviour actually used (resolves `Auto`).
+    pub fn kind(&self) -> Behavior {
+        match self.behavior {
+            Behavior::Auto if self.metallic > 0.5 => Behavior::Metal,
+            Behavior::Auto if self.density < 700.0 && self.strength < 1.0 => Behavior::Soft,
+            Behavior::Auto => Behavior::Brittle,
+            b => b,
+        }
+    }
+
+    pub fn friction_value(&self) -> f32 {
+        if self.friction >= 0.0 {
+            return self.friction;
+        }
+        match self.kind() {
+            Behavior::Metal => 0.45,
+            Behavior::Wood => 0.65,
+            Behavior::Soft => 0.95,
+            _ => 0.8,
+        }
+    }
+
+    pub fn bounce_value(&self) -> f32 {
+        if self.bounce >= 0.0 {
+            return self.bounce;
+        }
+        match self.kind() {
+            Behavior::Metal => 0.15,
+            Behavior::Wood => 0.1,
+            Behavior::Soft => 0.0,
+            _ => 0.04,
+        }
     }
 
     pub fn rgb8(&self) -> [u8; 3] {

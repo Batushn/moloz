@@ -206,6 +206,14 @@ impl Volume {
         (out, labels)
     }
 
+    /// A copy with `lo` empty layers added before and `hi` after, along each axis.
+    pub fn padded(&self, lo: IVec3, hi: IVec3) -> Volume {
+        let size = (self.size.as_ivec3() + lo + hi).as_uvec3();
+        let mut out = Volume::new(size);
+        self.for_each_solid(|p, m| out.set(p + lo, m));
+        out
+    }
+
     /// The smallest volume holding every solid voxel, and where its corner sat in this one.
     /// `None` when there are no solid voxels.
     pub fn cropped(&self) -> Option<(Volume, IVec3)> {
@@ -227,16 +235,24 @@ impl Volume {
     /// so it stays cheap on huge bodies. A search that grows past `limit` voxels is assumed
     /// to be anchored (a rare false "still attached" is better than a frame-long freeze).
     pub fn loose_pieces(&self, removed: &[IVec3], limit: usize) -> Vec<Piece> {
+        self.loose_pieces_with(removed, limit, |p| p.y == 0, |_| false)
+    }
+
+    /// `loose_pieces` with your own rules: `anchor(p)` says whether voxel `p` is held by
+    /// something (the ground, another body…), and voxels for which `ignore(p)` is true are
+    /// treated as already gone (to ask "what would fall if these broke too?").
+    pub fn loose_pieces_with(&self, removed: &[IVec3], limit: usize, anchor: impl Fn(IVec3) -> bool, ignore: impl Fn(IVec3) -> bool) -> Vec<Piece> {
         use std::cmp::Reverse;
         use std::collections::{BinaryHeap, HashSet};
         const NEIGHBORS: [IVec3; 6] = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z];
+        let open = |p: IVec3| self.get(p) != 0 && !ignore(p);
         let mut anchored: HashSet<IVec3> = HashSet::new();
         let mut loose: HashSet<IVec3> = HashSet::new();
         let mut pieces = Vec::new();
         for &r in removed {
             for n in NEIGHBORS {
                 let seed = r + n;
-                if self.get(seed) == 0 || anchored.contains(&seed) || loose.contains(&seed) {
+                if !open(seed) || anchored.contains(&seed) || loose.contains(&seed) {
                     continue;
                 }
                 let mut seen: HashSet<IVec3> = HashSet::from([seed]);
@@ -244,13 +260,13 @@ impl Volume {
                 let mut is_anchored = false;
                 while let Some(Reverse((y, x, z))) = heap.pop() {
                     let p = IVec3::new(x, y, z);
-                    if y == 0 || seen.len() > limit || anchored.contains(&p) {
+                    if seen.len() > limit || anchored.contains(&p) || anchor(p) {
                         is_anchored = true;
                         break;
                     }
                     for n in NEIGHBORS {
                         let q = p + n;
-                        if self.get(q) != 0 && seen.insert(q) {
+                        if open(q) && seen.insert(q) {
                             heap.push(Reverse((q.y, q.x, q.z)));
                         }
                     }
