@@ -47,8 +47,24 @@ pub struct FirstPerson {
     pub swimming: bool,
     /// 0..1, how far down the crouch is.
     pub crouch: f32,
-    /// Advances with walking; drives head bob (games can use it for weapon sway).
+    /// Advances with walking: +1 per step (games can use it for weapon sway).
     pub bob: f32,
+    /// Head motion while walking: 0 = none, 1 = natural, more = exaggerated. Includes the
+    /// rise and fall of each step, side-to-side sway, a little roll, a dip on landing,
+    /// leaning into strafes and slow breathing when standing.
+    pub head_bob: f32,
+    /// True on the frame a foot lands (for footstep sounds).
+    pub stepped: bool,
+    /// Speed (m/s) of the landing this frame, 0 if none (for thud sounds and damage).
+    pub landed: f32,
+    /// How strongly the walk is felt (0..1), follows the speed smoothly.
+    bob_amount: f32,
+    /// Landing dip spring: offset (m) and its velocity.
+    dip: (f32, f32),
+    /// Roll from strafing, smoothed.
+    lean: f32,
+    fall_speed: f32,
+    was_grounded: bool,
     /// Key that picks up and drops things (`None` disables carrying).
     pub grab_key: Option<Key>,
     /// Heaviest thing it can pick up, kg.
@@ -86,6 +102,14 @@ impl FirstPerson {
             swimming: false,
             crouch: 0.0,
             bob: 0.0,
+            head_bob: 1.0,
+            stepped: false,
+            landed: 0.0,
+            bob_amount: 0.0,
+            dip: (0.0, 0.0),
+            lean: 0.0,
+            fall_speed: 0.0,
+            was_grounded: true,
             grab_key: Some(Key::KeyE),
             max_carry: 250.0,
             reach: 3.0,
@@ -266,9 +290,27 @@ impl FirstPerson {
             e.world.physics.set_character_velocity(self.body, v);
 
             let ground_speed = Vec2::new(v.x, v.z).length();
-            if ground_speed > 0.5 && self.grounded {
-                self.bob += dt * ground_speed * 1.6;
+            // Steps: longer strides when running, one step per stride length walked.
+            self.stepped = false;
+            if ground_speed > 0.3 && self.grounded {
+                let stride = 0.62 + ground_speed * 0.06;
+                let before = self.bob;
+                self.bob += dt * ground_speed / stride;
+                self.stepped = before.floor() != self.bob.floor();
             }
+            // Landing: how fast we were falling when the feet touched down.
+            self.landed = 0.0;
+            if self.grounded && !self.was_grounded && !self.swimming {
+                self.landed = self.fall_speed;
+                self.dip.1 -= (self.fall_speed - 1.0).max(0.0) * 0.35;
+                self.stepped |= self.fall_speed > 1.0;
+            }
+            self.was_grounded = self.grounded;
+            self.fall_speed = (-vel.y).max(0.0);
+            let target = if self.grounded { (ground_speed / self.walk_speed).min(1.6) * (1.0 - self.crouch * 0.4) } else { 0.0 };
+            self.bob_amount += (target - self.bob_amount) * (1.0 - (-8.0 * dt).exp());
+            let side_speed = Vec3::new(v.x, 0.0, v.z).dot(right);
+            self.lean += (side_speed / self.sprint_speed * 1.6 - self.lean) * (1.0 - (-6.0 * dt).exp());
             // Wading leaves little splashes.
             if let Some(level) = water {
                 if depth > 0.2 && ground_speed > 1.0 && e.frame % 6 == 0 {
@@ -279,9 +321,37 @@ impl FirstPerson {
 
         self.carry(e, dt);
 
-        let bob = if self.flying { Vec3::ZERO } else { Vec3::Y * (self.bob * 2.0).sin().abs() * 0.035 + right * self.bob.sin() * 0.02 };
-        e.camera.pos = self.eye(e) + bob;
+        // Landing dip: an underdamped spring pulling the head back up.
+        let (x, xv) = self.dip;
+        let xv = xv + (-x * 160.0 - xv * 14.0) * dt;
+        self.dip = (((x + xv * dt).clamp(-0.22, 0.05)), xv);
+
+        let (mut offset, mut pitch, mut roll) = (Vec3::ZERO, 0.0, 0.0);
+        if !self.flying && self.head_bob > 0.0 {
+            let k = self.head_bob;
+            let a = self.bob_amount;
+            let tau = std::f32::consts::TAU;
+            // The head is lowest when a foot strikes (twice per stride), highest in between,
+            // and sways towards the foot that carries the weight (once per stride).
+            let phase = self.bob * 0.5 * tau;
+            let up = -(phase * 2.0).cos() * 0.5 - 0.5;
+            let sway = phase.sin();
+            offset = Vec3::Y * up * 0.032 * a + right * sway * 0.018 * a;
+            pitch = (phase * 2.0).cos() * 0.35 * a;
+            roll = sway * 0.45 * a + self.lean;
+            // Breathing when still.
+            let breath = (e.time * 1.6).sin() * (1.0 - a.min(1.0));
+            offset.y += breath * 0.004;
+            pitch += breath * 0.08;
+            offset *= k;
+            pitch *= k;
+            roll *= k;
+            offset.y += self.dip.0 * k.min(1.0);
+            pitch += self.dip.0 * 12.0 * k.min(1.0);
+        }
+        e.camera.pos = self.eye(e) + offset;
         e.camera.yaw = self.yaw;
-        e.camera.pitch = self.pitch;
+        e.camera.pitch = (self.pitch + pitch).clamp(-89.0, 89.0);
+        e.camera.roll = roll;
     }
 }

@@ -9,6 +9,8 @@ pub struct Camera {
     pub yaw: f32,
     /// Degrees up (+) or down (-), clamped to ±89 when building matrices.
     pub pitch: f32,
+    /// Degrees of tilt around the view direction (positive leans right). Head bob and leaning.
+    pub roll: f32,
     /// Vertical field of view in degrees.
     pub fov: f32,
     pub near: f32,
@@ -17,7 +19,7 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { pos: Vec3::new(0.0, 2.0, 8.0), yaw: 0.0, pitch: 0.0, fov: 70.0, near: 0.05, far: 1000.0 }
+        Self { pos: Vec3::new(0.0, 2.0, 8.0), yaw: 0.0, pitch: 0.0, roll: 0.0, fov: 70.0, near: 0.05, far: 1000.0 }
     }
 }
 
@@ -54,7 +56,9 @@ impl Camera {
 
     #[allow(deprecated)] // the replacement glam::camera API is not stable across versions yet
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let view = Mat4::look_to_rh(self.pos, self.forward(), Vec3::Y);
+        let fwd = self.forward();
+        let up = if self.roll != 0.0 { glam::Quat::from_axis_angle(fwd, self.roll.to_radians()) * Vec3::Y } else { Vec3::Y };
+        let view = Mat4::look_to_rh(self.pos, fwd, up);
         Mat4::perspective_rh(self.fov.to_radians(), aspect, self.near, self.far) * view
     }
 }

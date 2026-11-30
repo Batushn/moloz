@@ -1,20 +1,28 @@
 //! The renderer. Per frame, in order (shader file in brackets):
 //!
-//! 1. **Upload**: changed bricks of bodies go into the shared brick pool (`brickpool.rs`):
+//! 1. **Shelter** (`shelter.wgsl`, compute, only when the weather needs it): the highest
+//!    solid cell of each occupancy column, so rain and wet surfaces stop under roofs.
+//! 2. **GI probes** (`gi.wgsl`, compute): a share of the light probes trace rays through
+//!    the occupancy grid and update what light reaches them from six directions.
+//! 3. **Upload**: changed bricks of bodies go into the shared brick pool (`brickpool.rs`):
 //!    only non-empty 8×8×8 bricks are stored, each body keeps a table of where they are.
-//! 2. **G-buffer** (`gbuffer.wgsl`): each visible body's bounding box is rasterised (bodies
+//! 4. **G-buffer** (`gbuffer.wgsl`): each visible body's bounding box is rasterised (bodies
 //!    outside the view are skipped) and its bricks ray-marched. Writes colour + material
 //!    id, normal, distance, depth.
-//! 3. **Lighting** (`lighting.wgsl`): PBR shading. Sun shadows and AO traced through the
-//!    world occupancy grid, point/spot lights, caustics under water.
-//! 4. **Reflect** (`reflect.wgsl` + `ssr.wgsl`): reflections on shiny surfaces.
-//! 5. **Water** (`water.wgsl`): the water surface, drawn over a copy of the scene it refracts.
-//! 6. **Volumetric** (`volumetric.wgsl`, half size): fog lit by the sun and lights.
-//! 7. **Composite** (`composite.wgsl`): outlines, haze, under-water murk, fog.
-//! 8. **Particles** (`particles.wgsl`): smoke, fire, sparks…
-//! 9. **TAA** (`taa.wgsl`): temporal anti-aliasing.
-//! 10. **Bloom, anamorphic streaks, auto exposure** (`bloom.wgsl`, `exposure.wgsl`).
-//! 11. **Post** (`post.wgsl`): lens effects, tone mapping, grading. Then the **UI** (`ui.wgsl`).
+//! 5. **Clouds** (`clouds.wgsl`, quarter size): ray-marched cloud layer, accumulated over frames.
+//! 6. **Lighting** (`lighting.wgsl`): PBR shading. Sun shadows and AO traced through the
+//!    world occupancy grid, GI from the probes, point/spot lights, caustics under water,
+//!    wet and snowy surfaces, clouds over the sky.
+//! 7. **Reflect** (`reflect.wgsl` + `ssr.wgsl`): reflections on shiny surfaces (screen
+//!    space, then traced through the occupancy grid).
+//! 8. **Water** (`water.wgsl`): the water surface, drawn over a copy of the scene it refracts.
+//! 9. **Volumetric** (`volumetric.wgsl`, half size): fog lit by the sun and lights.
+//! 10. **Composite** (`composite.wgsl`): outlines, haze, under-water murk, fog.
+//! 11. **Particles** (`particles.wgsl`): smoke, fire, sparks…
+//! 12. **Precipitation** (`precip.wgsl`): rain streaks and snowflakes into their own layer.
+//! 13. **TAA** (`taa.wgsl`): temporal anti-aliasing.
+//! 14. **Bloom, anamorphic streaks, auto exposure** (`bloom.wgsl`, `exposure.wgsl`).
+//! 15. **Post** (`post.wgsl`): lens effects, tone mapping, grading. Then the **UI** (`ui.wgsl`).
 //!
 //! GPU copies of bodies are kept in sync through `Body::dirty` / `Body::revision`.
 
@@ -41,9 +49,17 @@ const ANA_LEVELS: usize = 5;
 const WATER_GRID: u32 = 256;
 const RIPPLE_SIZE: u32 = 256;
 const PUFF_SIZE: u32 = 256;
+/// Edge of the tiling cloud noise texture.
+const NOISE_SIZE: u32 = 128;
+/// Light probes traced per frame, at most (the rest keep last frame's light).
+const GI_BUDGET: u32 = 8_000;
+/// Frames after start (or after turning GI on) in which every probe is traced.
+const GI_WARM: u32 = 12;
+const MAX_RAIN: f32 = 14_000.0;
+const MAX_SNOW: f32 = 9_000.0;
 
 /// Names of the GPU timer scopes, in the order passes run.
-pub const PASSES: &[&str] = &["gbuffer", "lighting", "reflect", "water", "fog", "composite", "particles", "taa", "bloom", "post", "ui"];
+pub const PASSES: &[&str] = &["gi", "gbuffer", "clouds", "lighting", "reflect", "water", "fog", "composite", "particles", "precip", "taa", "bloom", "post", "ui"];
 
 /// Must match `Globals` in shaders/common.wgsl.
 #[repr(C)]
@@ -78,6 +94,15 @@ struct Globals {
     outline_color: [f32; 4],
     shadow_tint: [f32; 4],
     output: [f32; 4],
+    clouds: [f32; 4],
+    clouds_b: [f32; 4],
+    weather: [f32; 4],
+    flash: [f32; 4],
+    wind: [f32; 4],
+    gi: [f32; 4],
+    gi_grid: [f32; 4],
+    gi_update: [f32; 4],
+    precip: [f32; 4],
 }
 
 /// Must match `Light` in shaders/common.wgsl.
@@ -125,6 +150,37 @@ struct GpuBody {
     bounds: (Vec3, Vec3),
 }
 
+/// Where the light probes are: one every `spacing` metres from `origin`, `dims` of them.
+#[derive(Clone, Copy, Debug)]
+struct GiGrid {
+    dims: UVec3,
+    origin: Vec3,
+    spacing: f32,
+    /// Each probe is traced every `period` frames.
+    period: u32,
+}
+
+impl GiGrid {
+    /// Bytes per row of probes in the buffer (8 per probe face, padded for texture copies).
+    fn row_bytes(&self) -> u32 {
+        (self.dims.x * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+    }
+
+    /// Probes at least 0.6 m apart, at most 160 k of them, aligned to occupancy cells.
+    fn for_occupancy(occ: &crate::occupancy::Occupancy) -> Self {
+        let cells = occ.dims();
+        let mut step = 2u32;
+        loop {
+            let dims = cells / step + 1;
+            let count = dims.x * dims.y * dims.z;
+            if (occ.voxel_size * step as f32 >= 0.6 && count <= 160_000 && dims.z * 6 <= 2048) || step >= 256 {
+                return Self { dims, origin: occ.origin, spacing: occ.voxel_size * step as f32, period: count.div_ceil(GI_BUDGET).max(1) };
+            }
+            step *= 2;
+        }
+    }
+}
+
 /// Everything whose size follows the screen.
 struct Targets {
     albedo: wgpu::TextureView,
@@ -140,9 +196,16 @@ struct Targets {
     scene_b_view: wgpu::TextureView,
     vol: wgpu::TextureView,
     hist: [wgpu::TextureView; 2],
+    /// Cloud layer at quarter size; index = written this frame.
+    clouds: [wgpu::TextureView; 2],
+    precip: wgpu::TextureView,
     bloom: Vec<wgpu::TextureView>,
     ana: Vec<wgpu::TextureView>,
-    lighting_bind: wgpu::BindGroup,
+    /// Index = which cloud texture is read (the one written this frame).
+    lighting_bind: [wgpu::BindGroup; 2],
+    /// Index = which cloud texture is written (reads the other).
+    clouds_bind: [wgpu::BindGroup; 2],
+    precip_bind: wgpu::BindGroup,
     reflect_bind: wgpu::BindGroup,
     water_bind: wgpu::BindGroup,
     vol_bind: wgpu::BindGroup,
@@ -161,6 +224,8 @@ struct Targets {
 struct Layouts {
     frame: wgpu::BindGroupLayout,
     lighting: wgpu::BindGroupLayout,
+    clouds: wgpu::BindGroupLayout,
+    precip: wgpu::BindGroupLayout,
     reflect: wgpu::BindGroupLayout,
     water: wgpu::BindGroupLayout,
     vol: wgpu::BindGroupLayout,
@@ -174,6 +239,10 @@ struct Layouts {
 
 struct Pipelines {
     gbuffer: wgpu::RenderPipeline,
+    gi: wgpu::ComputePipeline,
+    shelter: wgpu::ComputePipeline,
+    clouds: wgpu::RenderPipeline,
+    precip: wgpu::RenderPipeline,
     lighting: wgpu::RenderPipeline,
     reflect: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
@@ -206,6 +275,19 @@ pub struct Renderer {
     palette_revision: u32,
     occupancy: wgpu::Texture,
     frame_bind: wgpu::BindGroup,
+    /// Light probes: `probe_buffer` is updated in place by gi.wgsl, then copied into
+    /// `probes`, which every pass samples.
+    probes: wgpu::Texture,
+    probe_buffer: wgpu::Buffer,
+    gi_bind: wgpu::BindGroup,
+    gi: GiGrid,
+    /// Frames traced since GI was (re)started.
+    gi_warm: u32,
+    gi_was_on: bool,
+    shelter_bind: wgpu::BindGroup,
+    /// The occupancy grid changed since the shelter map was last made.
+    shelter_dirty: bool,
+    clouds_were_on: bool,
     _linear: wgpu::Sampler,
     repeat: wgpu::Sampler,
     cube: wgpu::Buffer,
@@ -481,28 +563,50 @@ impl Renderer {
         let exposure_sh = shader("exposure", &[common, include_str!("shaders/exposure.wgsl")]);
         let post_sh = shader("post", &[common, include_str!("shaders/post.wgsl")]);
         let ui_sh = shader("ui", &[common, include_str!("shaders/ui.wgsl")]);
+        let gi_sh = shader("gi", &[common, include_str!("shaders/gi.wgsl")]);
+        let clouds_sh = shader("clouds", &[common, include_str!("shaders/clouds.wgsl")]);
+        let precip_sh = shader("precip", &[common, include_str!("shaders/precip.wgsl")]);
+        let noise_sh = shader("noise", &[include_str!("shaders/noise.wgsl")]);
+        let shelter_sh = shader("shelter", &[include_str!("shaders/shelter.wgsl")]);
 
         let layout = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
         };
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let vfc = vf | wgpu::ShaderStages::COMPUTE;
+        let all = |mut e: wgpu::BindGroupLayoutEntry| {
+            e.visibility = vfc;
+            e
+        };
+        let storage_tex = |binding: u32, format: wgpu::TextureFormat, dim: D| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: dim },
+            count: None,
+        };
         let layouts = Layouts {
             frame: layout(
                 "frame",
                 &[
-                    uniform_entry(0, vf),
-                    tex2d(1, NF),
-                    tex_entry(2, FL, D::D3),
-                    sampler_entry(3),
+                    uniform_entry(0, vfc),
+                    all(tex2d(1, NF)),
+                    all(tex_entry(2, FL, D::D3)),
+                    all(sampler_entry(3)),
                     wgpu::BindGroupLayoutEntry {
                         binding: 4,
-                        visibility: vf,
+                        visibility: vfc,
                         ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
                         count: None,
                     },
+                    all(tex_entry(5, FL, D::D3)),
+                    all(sampler_entry(6)),
+                    all(tex_entry(7, FL, D::D3)),
+                    all(tex2d(8, NF)),
                 ],
             ),
-            lighting: layout("lighting", &[tex2d(0, NF), tex2d(1, NF), tex2d(2, NF)]),
+            lighting: layout("lighting", &[tex2d(0, NF), tex2d(1, NF), tex2d(2, NF), tex2d(3, FL)]),
+            clouds: layout("clouds", &[tex2d(0, FL)]),
+            precip: layout("precip", &[tex2d(0, NF)]),
             reflect: layout("reflect", &[tex2d(0, FL), tex2d(1, NF), tex2d(2, NF), tex2d(3, NF)]),
             water: layout("water", &[tex2d(0, FL), tex2d(1, NF), tex2d(2, FL), sampler_entry(3)]),
             vol: layout("volumetric", &[tex2d(0, DT)]),
@@ -511,8 +615,19 @@ impl Renderer {
             taa: layout("taa", &[tex2d(0, NF), tex2d(1, FL), tex2d(2, DT), tex2d(3, NF)]),
             src: layout("source", &[tex2d(0, FL)]),
             exposure: layout("exposure", &[tex2d(0, FL), tex2d(1, NF)]),
-            post: layout("post", &[tex2d(0, FL), tex2d(1, FL), tex2d(2, FL), tex2d(3, FL), tex2d(4, NF)]),
+            post: layout("post", &[tex2d(0, FL), tex2d(1, FL), tex2d(2, FL), tex2d(3, FL), tex2d(4, NF), tex2d(5, FL)]),
         };
+        let gi_layout = layout(
+            "gi",
+            &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            }],
+        );
+        let shelter_layout = layout("shelter", &[all(tex_entry(0, FL, D::D3)), storage_tex(1, wgpu::TextureFormat::R32Float, D::D2)]);
+        let noise_layout = layout("noise", &[storage_tex(0, wgpu::TextureFormat::Rgba8Unorm, D::D3)]);
         let body_layout = layout("body", &[uniform_entry(0, vf)]);
         let pool = BrickPool::new(&device, BrickPool::layout(&device));
         let ui_layout = layout("ui", &[tex2d(0, FL), sampler_entry(1)]);
@@ -566,17 +681,87 @@ impl Renderer {
             anisotropy_clamp: 8,
             ..Default::default()
         });
+        let wrap = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("wrap"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let tex3d = |label: &str, size: UVec3, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: size.x, height: size.y, depth_or_array_layers: size.z },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let tb = wgpu::TextureUsages::TEXTURE_BINDING;
+        let noise = tex3d("cloud noise", UVec3::splat(NOISE_SIZE), wgpu::TextureFormat::Rgba8Unorm, tb | wgpu::TextureUsages::STORAGE_BINDING);
+        let gi = GiGrid::for_occupancy(&world.occupancy);
+        let probe_size = UVec3::new(gi.dims.x, gi.dims.y, gi.dims.z * 6);
+        let probes = tex3d("probes", probe_size, HDR, tb | wgpu::TextureUsages::COPY_DST);
+        let probe_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probes"),
+            size: (gi.row_bytes() * probe_size.y * probe_size.z) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let shelter = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shelter"),
+            size: wgpu::Extent3d { width: od.x, height: od.z, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: tb | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        });
+        let shelter_view = shelter.create_view(&Default::default());
+        let occupancy_view = occupancy.create_view(&Default::default());
         let frame_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame"),
             layout: &layouts.frame,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
                 bind_tex(1, &palette.create_view(&Default::default())),
-                bind_tex(2, &occupancy.create_view(&Default::default())),
+                bind_tex(2, &occupancy_view),
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&linear) },
                 wgpu::BindGroupEntry { binding: 4, resource: lights.as_entire_binding() },
+                bind_tex(5, &noise.create_view(&Default::default())),
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&wrap) },
+                bind_tex(7, &probes.create_view(&Default::default())),
+                bind_tex(8, &shelter_view),
             ],
         });
+        let gi_bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("gi"), layout: &gi_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: probe_buffer.as_entire_binding() }] });
+        let shelter_bind = group(&device, "shelter", &shelter_layout, &[&occupancy_view, &shelter_view]);
+        // The cloud noise is made once, on the GPU.
+        {
+            let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("noise"),
+                layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("noise"), bind_group_layouts: &[Some(&noise_layout)], immediate_size: 0 })),
+                module: &noise_sh,
+                entry_point: Some("generate"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let bind = group(&device, "noise", &noise_layout, &[&noise.create_view(&Default::default())]);
+            let mut enc = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipe);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(NOISE_SIZE / 4, NOISE_SIZE / 4, NOISE_SIZE / 4);
+            }
+            queue.submit([enc.finish()]);
+        }
 
         // Small fixed textures.
         let upload_rgba = |label: &str, size: u32, levels: &[Vec<u8>]| {
@@ -639,7 +824,31 @@ impl Renderer {
         let depth_state = |write: bool| {
             Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(write), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() })
         };
+        let compute = |label: &str, module: &wgpu::ShaderModule, entry: &str, groups: &[&wgpu::BindGroupLayout]| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout(label, groups)),
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
         let pipes = Pipelines {
+            gi: compute("gi", &gi_sh, "update", &[&layouts.frame, &gi_layout]),
+            shelter: compute("shelter", &shelter_sh, "columns", &[&shelter_layout]),
+            clouds: fullscreen("clouds", &clouds_sh, "fs", &layouts.clouds, &[color(HDR, None)]),
+            precip: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("precip"),
+                layout: Some(&pipeline_layout("precip", &[&layouts.frame, &layouts.precip])),
+                vertex: wgpu::VertexState { module: &precip_sh, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &precip_sh, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[color(HDR, premultiplied)] }),
+                multiview_mask: None,
+                cache: None,
+            }),
             gbuffer: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("gbuffer"),
                 layout: Some(&pipeline_layout("gbuffer", &[&layouts.frame, &body_layout, &BrickPool::layout(&device)])),
@@ -791,6 +1000,15 @@ impl Renderer {
             palette_revision: u32::MAX,
             occupancy,
             frame_bind,
+            probes,
+            probe_buffer,
+            gi_bind,
+            gi,
+            gi_warm: 0,
+            gi_was_on: false,
+            shelter_bind,
+            shelter_dirty: true,
+            clouds_were_on: false,
             _linear: linear,
             repeat,
             cube,
@@ -844,6 +1062,9 @@ impl Renderer {
         let scene_b_view = scene_b.create_view(&Default::default());
         let vol = target(device, "volumetric", ((size.0 / 2).max(1), (size.1 / 2).max(1)), HDR);
         let hist = [target(device, "history 0", size, HDR), target(device, "history 1", size, HDR)];
+        let quarter = ((size.0 / 4).max(1), (size.1 / 4).max(1));
+        let clouds = [target(device, "clouds 0", quarter, HDR), target(device, "clouds 1", quarter, HDR)];
+        let precip = target(device, "precipitation", size, HDR);
         let bloom: Vec<_> = (0..BLOOM_LEVELS).map(|i| target(device, "bloom", level_size(size, i), HDR)).collect();
         let b0 = level_size(size, 0);
         let ana: Vec<_> = (0..ANA_LEVELS).map(|i| target(device, "anamorphic", ((b0.0 >> i).max(1), (b0.1 / 2).max(1)), HDR)).collect();
@@ -854,7 +1075,9 @@ impl Renderer {
             entries: &[bind_tex(0, &scene_b_view), bind_tex(1, &dist), bind_tex(2, ripple), wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(repeat) }],
         });
         Targets {
-            lighting_bind: group(device, "lighting", &l.lighting, &[&albedo, &normal, &dist]),
+            lighting_bind: [group(device, "lighting 0", &l.lighting, &[&albedo, &normal, &dist, &clouds[0]]), group(device, "lighting 1", &l.lighting, &[&albedo, &normal, &dist, &clouds[1]])],
+            clouds_bind: [group(device, "clouds 0", &l.clouds, &[&clouds[1]]), group(device, "clouds 1", &l.clouds, &[&clouds[0]])],
+            precip_bind: group(device, "precipitation", &l.precip, &[&dist]),
             reflect_bind: group(device, "reflect", &l.reflect, &[&lit, &dist, &spec, &normal]),
             water_bind,
             vol_bind: group(device, "volumetric", &l.vol, &[&depth]),
@@ -869,8 +1092,8 @@ impl Renderer {
                 group(device, "exposure 1", &l.exposure, &[&bloom[BLOOM_LEVELS - 1], &exposure[0]]),
             ],
             post_bind: [
-                group(device, "post 0", &l.post, &[&hist[0], &bloom[0], &bloom[2], &ana[0], &exposure[0]]),
-                group(device, "post 1", &l.post, &[&hist[1], &bloom[0], &bloom[2], &ana[0], &exposure[1]]),
+                group(device, "post 0", &l.post, &[&hist[0], &bloom[0], &bloom[2], &ana[0], &exposure[0], &precip]),
+                group(device, "post 1", &l.post, &[&hist[1], &bloom[0], &bloom[2], &ana[0], &exposure[1], &precip]),
             ],
             albedo,
             normal,
@@ -885,6 +1108,8 @@ impl Renderer {
             scene_b_view,
             vol,
             hist,
+            clouds,
+            precip,
             bloom,
             ana,
         }
@@ -968,6 +1193,9 @@ impl Renderer {
             Some(r) => r,
         };
         let occ = &world.occupancy;
+        if !regions.is_empty() {
+            self.shelter_dirty = true;
+        }
         for (lo, hi) in regions {
             for level in 0..LEVELS {
                 let (lo, hi) = (lo >> level as i32, hi >> level as i32);
@@ -1147,6 +1375,24 @@ impl Renderer {
             }
             None => ([-1e9, 1.0, 0.0, 1.0], [0.0; 4], [0.0; 4], [0.0; 4]),
         };
+        // Weather: clouds grey the sky, rain darkens it, haze thickens.
+        let wt = &world.weather;
+        let cover = wt.clouds.clamp(0.0, 1.0);
+        let grey = cover * cover * 0.9;
+        let dim = 1.0 - (0.45 * wt.rain.clamp(0.0, 1.0) + 0.25 * wt.snow.clamp(0.0, 1.0)) * cover;
+        let luma = |c: [f32; 4]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+        let (mut zenith, mut horizon) = (rgb(&env.sky_zenith, env.ambient_intensity), rgb(&env.sky_horizon, env.fog_density + wt.haze.max(0.0)));
+        let (lz, lh) = (luma(zenith), luma(horizon));
+        for i in 0..3 {
+            zenith[i] = (zenith[i] + ((lh * 0.8 + lz * 0.2) - zenith[i]) * grey) * dim;
+            horizon[i] = (horizon[i] + (lh * 0.95 - horizon[i]) * grey) * dim;
+        }
+        let ws = &world.weather_state;
+        let clouds_on = cover > 0.0;
+        let gi = self.gi;
+        let gi_on = style.gi > 0.0;
+        let warming = self.gi_warm < GI_WARM;
+        let precip = |amount: f32, max: f32| if amount > 0.0 { (amount.clamp(0.0, 1.0) * style.precipitation.clamp(0.0, 1.0) * max).floor() } else { 0.0 };
         let g = Globals {
             view_proj: jittered.to_cols_array_2d(),
             inv_view_proj: jittered.inverse().to_cols_array_2d(),
@@ -1157,8 +1403,8 @@ impl Renderer {
             misc: [if !taa || self.reset_history { 1.0 } else { 0.08 }, light_count as f32, self.reset_history as u32 as f32, world.voxel_size()],
             to_sun: to_sun.extend(env.sun_softness.max(0.0)).to_array(),
             sun_color: [sun[0], sun[1], sun[2], env.shadow_samples.clamp(1, 16) as f32],
-            sky_zenith: rgb(&env.sky_zenith, env.ambient_intensity),
-            sky_horizon: rgb(&env.sky_horizon, env.fog_density),
+            sky_zenith: zenith,
+            sky_horizon: horizon,
             ground: rgb(&env.ground, env.ao_strength),
             occ_origin: occ.origin.extend(occ.voxel_size).to_array(),
             occ_dims: occ.dims().as_vec3().extend(LEVELS as f32).to_array(),
@@ -1177,6 +1423,15 @@ impl Renderer {
             outline_color: rgb(&style.outline_color, pixel_angle),
             shadow_tint: rgb(&style.shadow_tint, style.debug),
             output: [self.output.0 as f32, self.output.1 as f32, 1.0 / self.output.0 as f32, 1.0 / self.output.1 as f32],
+            clouds: [cover, wt.cloud_density.max(0.0), wt.cloud_altitude, wt.cloud_thickness.max(50.0)],
+            clouds_b: [ws.cloud_offset.x, ws.cloud_offset.y, wt.cloud_scale.max(0.1), if clouds_on { style.clouds.max(0.0) } else { 0.0 }],
+            weather: [ws.wetness, ws.snow_cover, wt.rain.clamp(0.0, 1.0), wt.snow.clamp(0.0, 1.0)],
+            flash: ws.flash_dir.extend(ws.flash).to_array(),
+            wind: [wt.wind[0], wt.wind[1], wt.wind[2], style.rt_reflections],
+            gi: [gi.dims.x as f32, gi.dims.y as f32, gi.dims.z as f32, if gi_on { style.gi } else { 0.0 }],
+            gi_grid: gi.origin.extend(gi.spacing).to_array(),
+            gi_update: [style.gi_rays.clamp(4.0, 64.0).round(), gi.period as f32, if warming { 1.0 / (self.gi_warm + 1) as f32 } else { 0.1 }, warming as u32 as f32],
+            precip: [precip(wt.rain, MAX_RAIN), precip(wt.snow, MAX_SNOW), (clouds_on && !self.clouds_were_on) as u32 as f32, 0.0],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         view_proj
@@ -1217,7 +1472,20 @@ impl Renderer {
         lap(1, &mut cpu, &mut since);
         let particle_count = self.upload_particles(world, camera);
         lap(2, &mut cpu, &mut since);
+        let gi_on = world.style.gi > 0.0;
+        if gi_on && !self.gi_was_on {
+            self.gi_warm = 0;
+        }
+        self.gi_was_on = gi_on;
+        let clouds_on = world.weather.clouds > 0.0;
+        let (rain, snow) = (world.weather.rain > 0.0, world.weather.snow > 0.0);
+        let shelter_needed = rain || snow || world.weather_state.wetness > 0.0 || world.weather_state.snow_cover > 0.0 || world.weather_state.flash > 0.0;
         let view_proj = self.write_globals(world, camera, time, light_count, taa, fog_on);
+        let precip_count = {
+            let st = &world.style;
+            let n = |a: f32, max: f32| if a > 0.0 { (a.clamp(0.0, 1.0) * st.precipitation.clamp(0.0, 1.0) * max) as u32 } else { 0 };
+            (n(world.weather.rain, MAX_RAIN), n(world.weather.snow, MAX_SNOW))
+        };
         let ui_verts = &ui.vertices()[..ui.vertices().len().min(UI_MAX_VERTICES)];
         if !ui_verts.is_empty() {
             self.queue.write_buffer(&self.ui_buffer, 0, bytemuck::cast_slice(ui_verts));
@@ -1239,7 +1507,37 @@ impl Renderer {
             fullscreen_pass(enc, label, pipe, frame_bind, bind, view, load, tw);
         };
 
-        // 2. G-buffer.
+        // 1. Shelter map (where rain reaches) after the occupancy grid changed, if weather needs it.
+        if self.shelter_dirty && shelter_needed {
+            self.shelter_dirty = false;
+            let od = world.occupancy.dims();
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("shelter"), timestamp_writes: None });
+            pass.set_pipeline(&self.pipes.shelter);
+            pass.set_bind_group(0, &self.shelter_bind, &[]);
+            pass.dispatch_workgroups(od.x.div_ceil(8), od.z.div_ceil(8), 1);
+        }
+
+        // 2. GI: trace this frame's share of the probes, then make the result current.
+        if gi_on {
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("gi"), timestamp_writes: compute_timestamps(query_set, used_ref, "gi") });
+                pass.set_pipeline(&self.pipes.gi);
+                pass.set_bind_group(0, frame_bind, &[]);
+                pass.set_bind_group(1, &self.gi_bind, &[]);
+                let d = self.gi.dims;
+                let count = d.x * d.y * d.z;
+                let threads = if self.gi_warm < GI_WARM { count } else { count.div_ceil(self.gi.period) };
+                pass.dispatch_workgroups(threads.div_ceil(64), 1, 1);
+            }
+            let d = self.gi.dims;
+            enc.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo { buffer: &self.probe_buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.gi.row_bytes()), rows_per_image: Some(d.y) } },
+                self.probes.as_image_copy(),
+                self.probes.size(),
+            );
+        }
+
+        // 4. G-buffer (3, the upload, happened in sync_bodies).
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gbuffer"),
@@ -1271,7 +1569,12 @@ impl Renderer {
             }
         }
 
-        // 3. Lighting.
+        // 5. Clouds, blended into last frame's.
+        if clouds_on && world.style.clouds > 0.0 {
+            fullscreen(&mut enc, "clouds", &self.pipes.clouds, &t.clouds_bind[parity], &t.clouds[parity], clear, ts("clouds", true, true));
+        }
+
+        // 6. Lighting.
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("lighting"),
@@ -1281,14 +1584,14 @@ impl Renderer {
             });
             pass.set_pipeline(&self.pipes.lighting);
             pass.set_bind_group(0, frame_bind, &[]);
-            pass.set_bind_group(1, &t.lighting_bind, &[]);
+            pass.set_bind_group(1, &t.lighting_bind[parity], &[]);
             pass.draw(0..3, 0..1);
         }
 
-        // 4. Reflections.
+        // 7. Reflections.
         fullscreen(&mut enc, "reflect", &self.pipes.reflect, &t.reflect_bind, &t.scene_a_view, clear, ts("reflect", true, true));
 
-        // 5. Water, over a copy of the scene it can look through.
+        // 8. Water, over a copy of the scene it can look through.
         if world.water.is_some() {
             enc.copy_texture_to_texture(t.scene_a.as_image_copy(), t.scene_b.as_image_copy(), t.scene_a.size());
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1310,13 +1613,13 @@ impl Renderer {
             pass.draw_indexed(0..self.water_index_count, 0, 0..1);
         }
 
-        // 6–7. Fog, then composite into scene B.
+        // 9–10. Fog, then composite into scene B.
         if fog_on {
             fullscreen(&mut enc, "volumetric", &self.pipes.vol, &t.vol_bind, &t.vol, clear, ts("fog", true, true));
         }
         fullscreen(&mut enc, "composite", &self.pipes.composite, &t.composite_bind, &t.scene_b_view, clear, ts("composite", true, true));
 
-        // 8. Particles.
+        // 11. Particles.
         if particle_count > 0 {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("particles"),
@@ -1331,10 +1634,24 @@ impl Renderer {
             pass.draw(0..6, 0..particle_count);
         }
 
-        // 9. TAA into this frame's history texture.
+        // 12. Rain and snow into their own layer (post.wgsl lays it over the image).
+        if precip_count.0 + precip_count.1 > 0 {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("precip"),
+                color_attachments: &[att(&t.precip, clear)],
+                timestamp_writes: ts("precip", true, true),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipes.precip);
+            pass.set_bind_group(0, frame_bind, &[]);
+            pass.set_bind_group(1, &t.precip_bind, &[]);
+            pass.draw(0..6, 0..precip_count.0 + precip_count.1);
+        }
+
+        // 13. TAA into this frame's history texture.
         fullscreen(&mut enc, "taa", &self.pipes.taa, &t.taa_bind[parity], &t.hist[parity], clear, ts("taa", true, true));
 
-        // 10. Bloom chain down, anamorphic streaks, exposure, bloom back up.
+        // 14. Bloom chain down, anamorphic streaks, exposure, bloom back up.
         let n = BLOOM_LEVELS;
         for i in 0..n {
             let (pipe, bind) = if i == 0 { (&self.pipes.bloom_first, &t.bloom_first_bind[parity]) } else { (&self.pipes.bloom_down, &t.bloom_src[i - 1]) };
@@ -1354,7 +1671,7 @@ impl Renderer {
             fullscreen(&mut enc, "bloom up", &self.pipes.bloom_up, &t.bloom_src[i + 1], &t.bloom[i], wgpu::LoadOp::Load, ts("bloom", false, i == 0));
         }
 
-        // 11. Post, then UI.
+        // 15. Post, then UI.
         fullscreen(&mut enc, "post", &self.pipes.post, &t.post_bind[parity], output, clear, ts("post", true, true));
         if !ui_verts.is_empty() {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1386,6 +1703,10 @@ impl Renderer {
         self.last_time = time;
         self.reset_history = false;
         self.frame += 1;
+        if gi_on {
+            self.gi_warm = self.gi_warm.saturating_add(1);
+        }
+        self.clouds_were_on = clouds_on && world.style.clouds > 0.0;
     }
 
     /// Renders one frame off-screen and returns it as tightly packed RGBA8 (sRGB) pixels.
@@ -1459,6 +1780,14 @@ fn timestamps<'a>(set: Option<&'a wgpu::QuerySet>, used: &std::cell::RefCell<Vec
     used.borrow_mut()[i] = true;
     let i = i as u32;
     Some(wgpu::RenderPassTimestampWrites { query_set: set, beginning_of_pass_write_index: first.then_some(i * 2), end_of_pass_write_index: last.then_some(i * 2 + 1) })
+}
+
+fn compute_timestamps<'a>(set: Option<&'a wgpu::QuerySet>, used: &std::cell::RefCell<Vec<bool>>, scope: &str) -> Option<wgpu::ComputePassTimestampWrites<'a>> {
+    let set = set?;
+    let i = PASSES.iter().position(|n| *n == scope).unwrap_or_else(|| panic!("unknown pass '{scope}'"));
+    used.borrow_mut()[i] = true;
+    let i = i as u32;
+    Some(wgpu::ComputePassTimestampWrites { query_set: set, beginning_of_pass_write_index: Some(i * 2), end_of_pass_write_index: Some(i * 2 + 1) })
 }
 
 #[allow(clippy::too_many_arguments)]

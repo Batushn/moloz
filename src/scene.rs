@@ -29,6 +29,9 @@ pub struct SceneFile {
     pub environment: Environment,
     #[serde(default)]
     pub style: Style,
+    /// Clouds, rain, snow, wind (see `weather.rs`).
+    #[serde(default)]
+    pub weather: crate::weather::Weather,
     pub materials: Vec<Material>,
     pub bodies: Vec<BodyDef>,
     /// Point and spot lights.
@@ -186,6 +189,7 @@ impl SceneFile {
         let mut world = World::new(self.voxel_size, Vec3::from(self.bounds.origin), UVec3::from(self.bounds.size));
         world.env = self.environment.clone();
         world.style = self.style.clone();
+        world.weather = self.weather.clone();
         world.lights = self.lights.clone();
         world.water = self.water.clone();
         for e in &self.emitters {

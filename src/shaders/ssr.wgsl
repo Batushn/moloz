@@ -48,14 +48,34 @@ fn ssr(p: vec3f, r: vec3f, px: vec2f) -> vec4f {
 }
 
 // What the sky and surroundings look like in direction `r` from `p`, without screen data.
-// Rough surfaces get a blurred sky; reflections that run into walls get dim indoor light.
+// Sharp reflections trace the ray through the occupancy grid and shade what it hits (sun
+// with a shadow ray, GI, glow), so mirrors and wet streets show things that are off
+// screen; blurry ones read the GI probes in that direction; open sky gets the clouds.
 fn env_fallback(p: vec3f, n: vec3f, r: vec3f, rough: f32) -> vec3f {
-    let blurred = sky_irradiance(r) / max(g.sky_zenith.w, 1e-3);
-    var c = mix(sky_base(r), blurred, smoothstep(0.0, 0.7, rough));
+    let vs = g.occ_origin.w;
+    let sky_c = sky_cheap(r);
+    let blurred = mix(sky_irradiance(r) / max(g.sky_zenith.w, 1e-3), sky_c, 0.3);
+    var c = mix(sky_c, blurred, smoothstep(0.0, 0.7, rough));
     if rough < 0.6 {
-        let open = visible(p + n * g.occ_origin.w * 1.5, r, 24.0, 0, 96);
-        let indoor = sky_irradiance(vec3f(0.0, 0.3, 0.0)) * 0.3;
-        c = mix(indoor, c, open);
+        let o = p + n * vs * 1.5;
+        if g.wind.w > 0.5 {
+            let h = trace(o, r, 60.0, 128, 0);
+            if h.t >= 0.0 {
+                let hp = o + r * h.t + h.n * vs * 0.5;
+                var hit = shade_hit(hp, h.n, h.mat, rough < 0.3, 0);
+                // Far hits fade into the haze like everything else.
+                hit = mix(hit, sky_base(normalize(vec3f(r.x, max(r.y, 0.02), r.z))), 1.0 - exp(-h.t * g.sky_horizon.w));
+                c = mix(hit, c, smoothstep(0.25, 0.6, rough));
+            } else if g.gi.w > 0.0 && rough > 0.25 {
+                c = mix(c, gi_fast(o, r) / max(g.sky_zenith.w, 1e-3), smoothstep(0.25, 0.6, rough));
+            }
+        } else {
+            let open = visible(o, r, 24.0, 0, 96);
+            let indoor = sky_irradiance(vec3f(0.0, 0.3, 0.0)) * 0.3;
+            c = mix(indoor, c, open);
+        }
+    } else if g.gi.w > 0.0 {
+        c = gi_fast(p + n * vs * 1.5, r) / max(g.sky_zenith.w, 1e-3) * 0.9;
     }
     return c;
 }

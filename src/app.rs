@@ -174,6 +174,10 @@ impl Engine {
     /// - `path X1 Y1 Z1 X2 Y2 Z2` — find a walking path and draw it
     /// - `events` — print (and clear) the event queue
     /// - `debug` — show or hide debug drawing
+    /// - `weather NAME [SECONDS]` — clear, fair, cloudy, overcast, rain, storm, snow, fog
+    ///   (blends over SECONDS); `weather KEY VALUE` sets one field; `weather` prints it
+    /// - `wind X Y Z`, `wet V`, `snowcover V`, `strike` (lightning near the camera)
+    /// - `quality low|medium|high|ultra`
     pub fn command(&mut self, line: &str) -> Result<String> {
         let mut words = line.split_whitespace();
         let name = words.next().unwrap_or("");
@@ -189,6 +193,28 @@ impl Engine {
             let text: Vec<String> = list.iter().map(|e| format!("{e:?}")).collect();
             return Ok(format!("{} events: {}", list.len(), text.join("; ")));
         }
+        if name == "weather" {
+            let (a, b) = (words.next(), words.next());
+            return match (a, b) {
+                (None, _) => Ok(format!("{:?} wetness {:.2} snow cover {:.2}", self.world.weather, self.world.wetness(), self.world.snow_cover())),
+                (Some(n), secs) if crate::weather::Weather::named(n).is_some() => {
+                    let secs: f32 = secs.map(|v| v.parse()).transpose().context("seconds")?.unwrap_or(0.0);
+                    self.world.set_weather(crate::weather::Weather::named(n).expect("checked"), secs);
+                    Ok(String::new())
+                }
+                (Some(key), Some(v)) => {
+                    let v: f32 = v.parse().with_context(|| format!("'{v}' is not a number"))?;
+                    self.world.weather = set_field(&self.world.weather, key, v)?;
+                    Ok(String::new())
+                }
+                (Some(n), None) => bail!("unknown weather '{n}'; presets: {}", crate::weather::Weather::NAMES.join(", ")),
+            };
+        }
+        if name == "quality" {
+            let q = words.next().and_then(crate::env::Quality::named).ok_or_else(|| anyhow!("usage: quality low|medium|high|ultra"))?;
+            self.world.set_quality(q);
+            return Ok(String::new());
+        }
         if name == "style" || name == "env" {
             let (Some(key), Some(value)) = (words.next(), words.next()) else { bail!("usage: {name} KEY VALUE") };
             let value: f32 = value.parse().with_context(|| format!("'{value}' is not a number"))?;
@@ -202,6 +228,27 @@ impl Engine {
         let nums: Vec<f32> = words.map(|w| w.parse::<f32>().with_context(|| format!("'{w}' is not a number"))).collect::<Result<_>>()?;
         let need = |n: usize| if nums.len() < n { Err(anyhow!("'{name}' needs {n} numbers, got {}", nums.len())) } else { Ok(()) };
         match name {
+            "wind" => {
+                need(3)?;
+                self.world.weather.wind = [nums[0], nums[1], nums[2]];
+                Ok(String::new())
+            }
+            "wet" => {
+                need(1)?;
+                self.world.set_wetness(nums[0]);
+                Ok(String::new())
+            }
+            "snowcover" => {
+                need(1)?;
+                self.world.set_snow_cover(nums[0]);
+                Ok(String::new())
+            }
+            "strike" => {
+                let f = self.camera.forward();
+                let at = self.camera.pos + Vec3::new(f.x, 0.0, f.z).normalize_or(Vec3::NEG_Z) * 600.0;
+                self.world.strike_lightning(at, self.camera.pos);
+                Ok(String::new())
+            }
             "cam" => {
                 need(5)?;
                 self.camera.pos = Vec3::new(nums[0], nums[1], nums[2]);
@@ -363,6 +410,8 @@ impl Engine {
         }
         game.update(self, dt);
         self.update_shake(dt);
+        let focus = self.camera.pos;
+        self.world.update_weather(dt, focus);
         let view = self.view_camera();
         self.world.debug.draw(&mut self.ui, &view, self.screen, dt);
         if self.show_stats {

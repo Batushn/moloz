@@ -28,19 +28,20 @@ general enough for other games.
 | `src/vox.rs` | MagicaVoxel `.vox` load (`World::add_vox`) and save. |
 | `src/physics.rs` | The only file that talks to rapier3d. |
 | `src/occupancy.rs` | World-wide solid/empty grid with mips, used for shadows and AO. |
-| `src/env.rs` | `Environment` (sun, sky, haze, volumetric fog), `Water`, `Style` (post-processing and art knobs). |
+| `src/env.rs` | `Environment` (sun, sky, haze, volumetric fog), `Water`, `Style` (post-processing, GI, clouds and art knobs), `Quality` presets. |
+| `src/weather.rs` | `Weather` (clouds, rain, snow, wind, lightning), `set_weather` blending, wetness and snow cover, splashes. |
 | `src/light.rs` | `Light`: point and spot lights, in `world.lights`. |
 | `src/particles.rs` | `Particles` (in `world.particles`): presets, `emit`, `chips`, emitters. Simulated in `World::step`. |
 | `src/gpu_timer.rs` | GPU time per render pass (timestamp queries). |
 | `src/scene.rs` | JSON scene files → `World`. Format: `docs/scene-format.md`. Scenes: `scenes/`. |
 | `src/render.rs` | wgpu renderer; the pass list is at the top of the file. |
 | `src/brickpool.rs` | GPU voxel storage: one pool of 8³ bricks shared by all bodies, a brick table per body. |
-| `src/shaders/` | One file per pass. `common.wgsl` is prepended to all but `bricks.wgsl`; `ssr.wgsl` also to `reflect` and `water`. |
+| `src/shaders/` | One file per pass. `common.wgsl` (globals, occupancy tracing, clouds, GI sampling) is prepended to all but `noise.wgsl` and `shelter.wgsl`; `ssr.wgsl` also to `reflect` and `water`. |
 | `src/app.rs` | Window loop, `Engine`, `Game` trait, headless mode, `--do` commands. |
 | `src/ui.rs` | Immediate-mode UI: `rect`, `panel`, `text`, `button`. Virtual 720-tall coordinates. |
 | `src/input.rs`, `camera.rs` | Input state (keys, mouse, cursor) and camera (`ray`, `project`). |
 | `src/procgen.rs` | Noise (`fbm2`, `ridge2`, `noise3`), `Rng`, shapes (`capsule`, `blob`, `cylinder`), `World::add_chunked` for huge terrain. |
-| `src/controller.rs` | `FirstPerson`: ready mouse-look/walk/sprint/crouch/jump/swim/fly character with carrying (E) and throwing; one `update` call per frame. |
+| `src/controller.rs` | `FirstPerson`: ready mouse-look/walk/sprint/crouch/jump/swim/fly character with carrying (E) and throwing, natural head bob (`head_bob`, `stepped`, `landed`); one `update` call per frame. |
 | `examples/viewer.rs` | Flies around a scene file: `scenes/demo.json` (plain), `scenes/cozy.json` (cozy diorama). The engine's own test bed. |
 | `.claude/skills/` | `moloz-new-game`, `moloz-verify`, `moloz-procgen`. |
 
@@ -94,14 +95,19 @@ Commands (`Engine::command` in `app.rs`): `cam X Y Z YAW PITCH`, `look X Y Z`,
 `fallen` (lists dynamic bodies that are not debris: what came down), `timescale S`, `shake S`,
 `ignite X Y Z`, `extinguish X Y Z R`, `fires`, `hole X Y Z SOFT MEDIUM HARD`,
 `paint X Y Z R #RRGGBB [ALPHA] [CHANCE]`, `rope X1 Y1 Z1 X2 Y2 Z2 [SLACK]`,
-`path X1 Y1 Z1 X2 Y2 Z2` (draws the path), `events` (prints and clears the queue), `debug`.
-`style debug 1..4` shows lighting only, normals, fog or distance. `MOLOZ_SLOW=1` also
+`path X1 Y1 Z1 X2 Y2 Z2` (draws the path), `events` (prints and clears the queue), `debug`,
+`weather NAME [SECONDS]` (clear, fair, cloudy, overcast, rain, storm, snow, fog),
+`weather KEY VALUE`, `weather` (prints it), `wind X Y Z`, `wet V`, `snowcover V`, `strike`,
+`quality low|medium|high|ultra`.
+`style debug 1..5` shows lighting only, normals, fog, distance or GI only. `MOLOZ_SLOW=1` also
 prints where the time of any slow `World::step` went (settle, physics, loads, fire…). Add new ones there when a feature needs scripting.
 A game adds its own by implementing `Game::command` (see `../games/CLAUDE.md` for theirs).
 
-Reference numbers (RTX 3070): showcase path 14 at 1920×1080 ≈ 4 ms GPU per frame; forest
-overview at 1920×1080 ≈ 5.3 ms GPU (gbuffer 1.8), 11.6 MB of voxel bricks where dense
-textures took 32 MB; blasts cost 2–7 ms CPU, with no lasting slowdown over 40 blasts.
+Reference numbers (RTX 3070, 1920×1080): showcase path 14 ≈ 5 ms GPU per frame (GI 0.6);
+forest overview ≈ 6.5 ms (gbuffer 1.8, GI 0.8), 11.6 MB of voxel bricks where dense
+textures took 32 MB; forest with fair clouds filling the sky: clouds 0.47 ms; rain or snow
+0.03 ms. Quality low on the forest: 3.7 ms. Blasts cost 2–7 ms CPU, with no lasting
+slowdown over 40 blasts.
 
 ## Conventions
 
@@ -116,9 +122,25 @@ textures took 32 MB; blasts cost 2–7 ms CPU, with no lasting slowdown over 40 
 
 ## How rendering works
 
-Deferred, HDR, physically based. In order (see the top of `render.rs`):
+Deferred, HDR, physically based. Everything that needs to know "what is out there" — sun
+shadows, AO, GI, off-screen reflections, fog shafts, where rain falls — traces rays through
+one world-wide occupancy grid (software ray tracing on voxels, like Teardown; no RT cores
+needed, and it follows destruction for free). Level 0 of the grid stores each cell's
+material id, so a traced ray knows the colour, roughness and glow of what it hit.
 
-1. **Upload** (`brickpool.rs`): changed regions (`Body::dirty`) are cut into 8×8×8 bricks;
+In order (see the top of `render.rs`):
+
+0. **Shelter** (`shelter.wgsl`, compute, only after the grid changed and while the weather
+   needs it): per grid column the highest solid cell: rain falls and surfaces get wet
+   or snowy only above it.
+1. **GI probes** (`gi.wgsl`, compute): probes every ≥0.6 m (at most 160 k) store the light
+   arriving from 6 directions. Each frame ~8 k of them trace `gi_rays` rays (2×2×2-cell
+   steps once a few cells out): misses see the sky and the cheap clouds, hits are shaded
+   with sun (shadow ray), last frame's probes (so light bounces again and again), lamps and
+   glow. Updated in place in a buffer, blended 10% per update, copied to a filterable 3D
+   texture. Probes far from any geometry trace a quarter of the rays. The first 12 frames
+   trace every probe.
+1b. **Upload** (`brickpool.rs`): changed regions (`Body::dirty`) are cut into 8×8×8 bricks;
    non-empty bricks go into one shared GPU pool (a 3D texture that grows in depth), empty
    ones give their slot back, and each body's brick table (one storage buffer for all)
    says where its bricks are. GPU memory follows content, not bounding boxes, and new
@@ -127,13 +149,24 @@ Deferred, HDR, physically based. In order (see the top of `render.rs`):
    The fragment shader walks the view ray through the body's bricks (empty ones in one
    step) and voxels. Writes colour + material id, normal, ray distance and depth. No meshes
    exist anywhere.
+2b. **Clouds** (`clouds.wgsl`, quarter size, only when `weather.clouds` > 0): a curved
+   cloud layer ray-marched through tiling Perlin-Worley noise (made on the GPU at start,
+   `noise.wgsl`), light marched towards the sun, multiple-scattering approximation.
+   Checkerboarded (half the pixels per frame) and blended into last frame's result,
+   reprojected by direction.
 3. **Lighting**: GGX shading using each material's `roughness`/`metallic` (palette row 1).
-   Sun shadows are rays traced through the world occupancy grid's mip pyramid; AO samples
-   the same mips. Point/spot lights loop over `world.lights` (optional traced shadows).
-   Under water: absorption and animated caustics. Also writes how much environment each
-   pixel reflects.
-4. **Reflect**: screen-space reflections, falling back to the sky (blocked by the
-   occupancy grid indoors). Glossy lobes are jittered per frame; TAA averages them.
+   Sun shadows are rays traced through the world occupancy grid's mip pyramid, dimmed by
+   `cloud_shadow` (one look at the cloud layer along the sun). Ambient light is the GI
+   probes around the pixel (8 probes, those behind the surface ignored so light does not
+   leak through walls) times AO from the same mips. Point/spot lights loop over
+   `world.lights` (optional traced shadows). Wet surfaces darken and gloss up (puddles
+   with rain ripples on flat ground), snow covers upward faces, lightning flashes. Under
+   water: absorption and animated caustics. Sky pixels get the clouds. Also writes how
+   much environment each pixel reflects.
+4. **Reflect**: screen-space reflections; where they find nothing, the ray is traced
+   through the occupancy grid and the hit shaded (sun with a shadow ray, GI, glow) —
+   ray-traced reflections of things off screen. Blurry ones read the GI probes in the
+   reflected direction. Glossy lobes are jittered per frame; TAA averages them.
 5. **Water**: Gerstner-wave grid around the camera; refraction of a copy of the scene,
    depth tint, SSR, shadow-aware sun glitter, shore foam.
 6. **Volumetric** (half size): ray-marched fog with sun shafts (coarse occupancy shadows),
@@ -143,13 +176,22 @@ Deferred, HDR, physically based. In order (see the top of `render.rs`):
    mixing in `sky()` made the sun shine through walls in hazy distance.
 8. **Particles**: sorted soft sprites, lit per particle; premultiplied alpha so smoke and
    additive glow share one pipeline.
+8b. **Precipitation** (`precip.wgsl`): rain streaks / snowflakes generated from the
+   instance index and time (no CPU work), hidden under roofs (shelter map) and behind
+   geometry, drawn into their own layer that post lays over the image.
 9. **TAA**: jittered camera; bodies write motion vectors in the G-buffer (from last frame's
    model matrix), sky and water reproject by depth; YCoCg variance clipping. Outline ink
    rides along in alpha.
 10. **Bloom** (13-tap down / tent up, 6 levels), **anamorphic** streaks, **auto exposure**.
 11. **Post**: upscales when `Style::render_scale` < 1, then chromatic aberration, tilt shift,
-    sharpen, bloom, lens flare, exposure, ACES or AgX, outline ink, contrast, saturation,
-    posterize, vignette, grain, crosshair.
+    sharpen, rain/snow layer, natural lens vignetting (cos⁴, scales with the fov), bloom,
+    lens flare, exposure, ACES or AgX, outline ink, contrast, saturation, posterize, grain,
+    crosshair.
+
+Cost control: `world.set_quality(Quality::Low | Medium | High | Ultra)` (command `quality
+low`) sets render scale, GI on/off and rays, traced reflections, cloud steps, shadow rays
+and precipitation density together. Low turns off GI, traced reflections, SSR and the
+cloud ray-march.
 
 Noise control: soft shadows, glossy reflections and fog are stochastic (a few rays per pixel,
 changing every frame) and TAA averages them. Reflections sample a narrowed GGX lobe and clamp
@@ -303,6 +345,13 @@ unless noted, all covered by `src/feature_tests.rs`.
 - **Engine** (`app.rs`): `engine.time_scale` (slow motion), `engine.shake(strength)` and
   `world.shake_at(p, s)` (camera shake, used by `blast`), `view_camera()` (the camera with
   shake, what is drawn). `world.flash_light(light, seconds)` for muzzle flashes and blasts.
+- **Weather** (`weather.rs`): `world.weather` (clouds, rain, snow, wind, lightning, haze;
+  also a `weather` block in scene files), `set_weather(Weather::storm(), 20.0)` blends over
+  20 s, `Weather::named("rain")`. The engine calls `update_weather` each frame: surfaces
+  get wet in ~25 s of rain and dry over minutes (`wetness()`), snow settles (`snow_cover()`),
+  clouds drift with the wind, wind drives `particles.wind` while it blows, splashes land
+  around the camera (`rain_lands_at`), lightning posts `Event::Lightning { at, distance }`
+  (thunder after `distance / 343` s) and flashes the scene (`strike_lightning` by hand).
 - **Player** (`controller.rs`): `FirstPerson` picks up dynamic bodies up to `max_carry` kg with
   E (`grab_key`), holds them with `drive_to`, throws with LMB (`threw` is true that frame;
   check `holding()` before firing a weapon). `interact_target` is the `interact`-tagged body
@@ -332,7 +381,13 @@ temperature/moisture noise, chunked terrain, parallel tree growth). Rules learne
 - Shadows and AO only exist inside the scene's `bounds`.
 - The occupancy texture is sized when the renderer starts; do not swap in a `World` with
   different bounds afterwards.
-- Light from emissive voxels does not spread; place a `Light` next to glowing things.
+- GI is coarse (probes ≥ 0.6 m apart) and lags ~1 s behind sudden changes; thin walls can
+  still let a little light through, and dense foliage counts as solid (forests get dark
+  under the canopy). Emissive voxels light their surroundings only through GI (soft, no
+  shadows); place a `Light` for a sharp glow.
+- Clouds are a layer far overhead: the camera cannot fly into them. Rain and snow fill a
+  box around the camera; the shelter map only knows the highest solid cell per column
+  (an overhang keeps everything below it dry).
 - Voxel normals are axis-aligned, so curved mirror surfaces look blocky; flat ones reflect well.
 - The water surface is one plane per world.
 - Bending is a single kink at the hinge, not a smooth curve; a bent piece stays one rigid body.

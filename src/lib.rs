@@ -31,13 +31,15 @@ mod fire;
 pub mod nav;
 pub mod debug;
 pub mod vox;
+pub mod weather;
 
 /// Everything a game usually needs: `use moloz::prelude::*;`
 pub mod prelude {
     pub use crate::app::{run, Engine, Game, FIXED_STEP};
     pub use crate::camera::Camera;
     pub use crate::controller::FirstPerson;
-    pub use crate::env::{Environment, Style, Water};
+    pub use crate::env::{Environment, Quality, Style, Water};
+    pub use crate::weather::Weather;
     pub use crate::light::Light;
     pub use crate::particles::{Emitter, Particle, Preset};
     pub use crate::material::hex_to_linear;

@@ -37,6 +37,9 @@ pub enum Event {
     TriggerExit { trigger: TriggerId, body: BodyId },
     /// A fire started burning at a point.
     Ignited { at: Vec3 },
+    /// Lightning struck at `at`, `distance` metres from the player: play thunder after
+    /// `distance / 343` seconds.
+    Lightning { at: Vec3, distance: f32 },
     /// Posted by game code with `World::post_event`.
     Custom { name: String, value: String },
 }

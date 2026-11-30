@@ -20,7 +20,10 @@ success says nothing about pictures. Crop and enlarge (Python PIL) to inspect no
 - `--live`: draws every simulated frame instead, so TAA sees real motion (slower).
 - Engine commands: `cam X Y Z YAW PITCH`, `look X Y Z`, `carve X Y Z R [POWER]`,
   `shoot R [POWER]`, `explode X Y Z R STRENGTH`, `style KEY VALUE`, `env KEY VALUE`,
-  `click X Y`, `info`, `fallen`, `style debug 1..4` (lighting, normals, fog, distance),
+  `click X Y`, `info`, `fallen`, `style debug 1..5` (lighting, normals, fog, distance, GI),
+  `weather NAME` (clear, fair, cloudy, overcast, rain, storm, snow, fog) with `wet 1` /
+  `snowcover 1` to skip the minute surfaces take to get wet or white, `strike`,
+  `quality low|medium|high|ultra`,
   `ignite`, `fires`, `hole`, `paint`, `rope`, `path` (draws the route), `events`,
   `timescale`, `shake`, `debug`. Anything a game draws with `world.debug` (lines, labels,
   watches) shows in the PNG — draw what you want to check.
@@ -49,7 +52,12 @@ frames continue counting after `--frames`).
   render (CPU), present, GPU.
 - Windowed fps on Wayland is capped by the monitor's refresh even with `--novsync`, and a
   lightly loaded GPU clocks down. Judge GPU cost from headless `--bench`.
-- Always compare before/after numbers and report both.
+- Always compare before/after numbers and report both. For a fair before/after, build the
+  old commit in a git worktree of both repos (`git worktree add`, own `CARGO_TARGET_DIR`)
+  and render the same commands with each.
+- GI and clouds converge over frames: plain `--shot` gives them 24 warm-up frames (GI
+  traces every probe for the first 12). To see flicker, render `--live` frames N and N+30
+  of a still camera and diff them.
 
 ## Check structures and impacts
 

@@ -4,11 +4,12 @@
 //! shadows and samples its mips for ambient occlusion, so lighting never needs to know
 //! about individual bodies. (Teardown calls this the shadow volume.)
 //!
-//! Level 0 has one cell per voxel by default (255 = solid); `World::set_occupancy_cell`
+//! Level 0 has one cell per voxel by default and stores the material id of what fills it
+//! (0 = empty), so rays traced through it know the colour they hit; `World::set_occupancy_cell`
 //! makes cells bigger than voxels (a cell is solid when any voxel in it is), which cuts
 //! memory by the cube of the ratio for big worlds and fine voxels. Each higher level halves the resolution
-//! and stores the rounded-up average of its 8 children, so a cell is non-zero exactly
-//! when anything inside it is solid. That lets rays skip empty space in big steps.
+//! and stores the rounded-up share of its 8 children that are solid (255 = all), so a cell is
+//! non-zero exactly when anything inside it is solid. That lets rays skip empty space in big steps.
 
 use crate::volume::Volume;
 use glam::{IVec3, Quat, UVec3, Vec3};
@@ -68,6 +69,41 @@ impl Occupancy {
     pub fn solid_at(&self, world: Vec3) -> bool {
         let c = ((world - self.origin) / self.voxel_size).floor().as_ivec3();
         c.cmpge(IVec3::ZERO).all() && c.cmplt(self.dims.as_ivec3()).all() && self.levels[0][idx(self.dims, c)] != 0
+    }
+
+    /// Material id in the level-0 cell containing the world point (0 = empty or outside).
+    pub fn material_at(&self, world: Vec3) -> u8 {
+        let c = ((world - self.origin) / self.voxel_size).floor().as_ivec3();
+        if c.cmpge(IVec3::ZERO).all() && c.cmplt(self.dims.as_ivec3()).all() {
+            self.levels[0][idx(self.dims, c)]
+        } else {
+            0
+        }
+    }
+
+    /// Top of the highest solid cell in the column (x, z) at or below `from_y`, in metres.
+    /// `None` when the column is empty down there or outside the grid.
+    pub fn top_below(&self, x: f32, z: f32, from_y: f32) -> Option<f32> {
+        let c = ((Vec3::new(x, from_y, z) - self.origin) / self.voxel_size).floor().as_ivec3();
+        let d = self.dims.as_ivec3();
+        if c.x < 0 || c.z < 0 || c.x >= d.x || c.z >= d.z || c.y < 0 {
+            return None;
+        }
+        // Skip empty space in steps of level-2 cells (4 cells tall).
+        let (l2, d2) = (&self.levels[2], level_dims(self.dims, 2));
+        let mut y = c.y.min(d.y - 1);
+        while y >= 0 {
+            let coarse = IVec3::new(c.x >> 2, y >> 2, c.z >> 2);
+            if l2[idx(d2, coarse)] == 0 {
+                y = (y & !3) - 1;
+                continue;
+            }
+            if self.levels[0][idx(self.dims, IVec3::new(c.x, y, c.z))] != 0 {
+                return Some(self.origin.y + (y + 1) as f32 * self.voxel_size);
+            }
+            y -= 1;
+        }
+        None
     }
 
     /// The cells a body's oriented box can touch, clamped to the grid. `None` if fully outside.
@@ -158,7 +194,9 @@ impl Occupancy {
                         let mut sum = 0u32;
                         for k in 0..8 {
                             let p = IVec3::new(x * 2 + (k & 1), y * 2 + ((k >> 1) & 1), z * 2 + ((k >> 2) & 1));
-                            sum += fine[idx(fine_dims, p)] as u32;
+                            let v = fine[idx(fine_dims, p)] as u32;
+                            // Level 0 holds material ids: any of them counts as fully solid.
+                            sum += if l == 1 { (v != 0) as u32 * 255 } else { v };
                         }
                         coarse[idx(coarse_dims, IVec3::new(x, y, z))] = sum.div_ceil(8) as u8;
                     }
@@ -227,9 +265,9 @@ fn splat(grid: &mut [u8], dims: UVec3, origin: Vec3, cell: f32, volume: &Volume,
         return;
     }
     let r = 0.35 * k;
-    let mut mark = |c: IVec3| {
+    let mut mark = |c: IVec3, m: u8| {
         if c.cmpge(lo).all() && c.cmple(hi).all() {
-            grid[idx(dims, c)] = 255;
+            grid[idx(dims, c)] = m;
         }
     };
     for z in vlo.z..=vhi.z {
@@ -237,16 +275,17 @@ fn splat(grid: &mut [u8], dims: UVec3, origin: Vec3, cell: f32, volume: &Volume,
             let row = base + dy * (y as f32 + 0.5) + dz * (z as f32 + 0.5);
             let i0 = (size.x * (y + size.y * z)) as usize;
             for x in vlo.x..=vhi.x {
-                if data[i0 + x as usize] == 0 {
+                let m = data[i0 + x as usize];
+                if m == 0 {
                     continue;
                 }
                 let c = row + dx * (x as f32 + 0.5);
                 if aligned {
-                    mark(c.floor().as_ivec3());
+                    mark(c.floor().as_ivec3(), m);
                 } else {
                     let (a, b) = ((c - r).floor().as_ivec3(), (c + r).floor().as_ivec3());
                     for n in 0..8 {
-                        mark(IVec3::new(if n & 1 == 0 { a.x } else { b.x }, if n & 2 == 0 { a.y } else { b.y }, if n & 4 == 0 { a.z } else { b.z }));
+                        mark(IVec3::new(if n & 1 == 0 { a.x } else { b.x }, if n & 2 == 0 { a.y } else { b.y }, if n & 4 == 0 { a.z } else { b.z }), m);
                     }
                 }
             }
@@ -281,8 +320,9 @@ fn stamp(
             let i = idx(dims, IVec3::new(lo.x, y, z));
             for x in lo.x..=hi.x {
                 let p = (row + dx * (x - lo.x) as f32).floor().as_ivec3();
-                if volume.get(p) != 0 {
-                    grid[i + (x - lo.x) as usize] = 255;
+                let m = volume.get(p);
+                if m != 0 {
+                    grid[i + (x - lo.x) as usize] = m;
                 }
             }
         }

@@ -6,6 +6,7 @@
 @group(1) @binding(2) var t_bloom_low: texture_2d<f32>;
 @group(1) @binding(3) var t_ana: texture_2d<f32>;
 @group(1) @binding(4) var t_exposure: texture_2d<f32>;
+@group(1) @binding(5) var t_precip: texture_2d<f32>; // rain and snow, premultiplied
 
 const BLOOM_LEVELS = 6.0;
 const ANA_LEVELS = 5.0;
@@ -114,6 +115,20 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         color = clamp(color + (color - (a + b + c + d) * 0.25) * g.style_d.w * 1.5, lo, hi);
     }
 
+    if g.precip.x + g.precip.y > 0.0 {
+        let pr = textureSampleLevel(t_precip, lin, uv, 0.0);
+        color = color * (1.0 - pr.a) + pr.rgb;
+    }
+
+    // Natural lens vignetting (cos⁴ of the angle off the axis), before the film response
+    // like in a camera, so it scales with the field of view.
+    if g.style_a.w > 0.0 {
+        let tan_half = g.outline_color.w * g.screen.y * 0.5;
+        let q = (uv - 0.5) * 2.0 * vec2f(g.output.x * g.output.w, 1.0) * tan_half;
+        let c2 = 1.0 / (1.0 + dot(q, q));
+        color *= pow(c2 * c2, g.style_a.w * 0.55);
+    }
+
     let bloom = textureSampleLevel(t_bloom, lin, uv, 0.0).rgb / BLOOM_LEVELS;
     color = mix(color, bloom, clamp(g.style_c.z * 0.12, 0.0, 1.0));
     if g.style_d.x > 0.0 {
@@ -150,7 +165,6 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         color = pow(floor(disp * levels + 0.5) / levels, vec3f(2.2));
     }
 
-    color *= 1.0 - g.style_a.w * smoothstep(0.25, 0.9, length(uv - 0.5) * 1.2);
 
     // Film grain: strongest in the mid-tones, different every frame.
     if g.style_c.w > 0.0 {

@@ -174,6 +174,9 @@ pub struct World {
     pub water: Option<Water>,
     /// Smoke, fire, sparks… simulated in `step`.
     pub particles: Particles,
+    /// Clouds, rain, snow, wind, lightning (`weather.rs`). Change it directly or blend with `set_weather`.
+    pub weather: crate::weather::Weather,
+    pub(crate) weather_state: crate::weather::WeatherState,
     /// Structural mode: static bodies whose bottom (`pos.y`) is above this height are not
     /// anchored by their own bottom layer but must rest on (or hang from) other static
     /// bodies, carry their weight through the contact, and fall or bend when they cannot.
@@ -239,6 +242,8 @@ impl World {
             lights: Vec::new(),
             water: None,
             particles: Particles::default(),
+            weather: crate::weather::Weather::default(),
+            weather_state: Default::default(),
             foundation_level: f32::NEG_INFINITY,
             impact_resistance: 900.0,
             max_debris: 300,
@@ -1023,6 +1028,18 @@ impl World {
 
     pub(crate) fn take_shakes(&mut self) -> Vec<(Vec3, f32)> {
         std::mem::take(&mut self.shakes)
+    }
+
+    /// Sets every cost-related knob for a quality level (render scale, GI, traced
+    /// reflections, clouds, shadow rays, precipitation). Looks are left alone.
+    pub fn set_quality(&mut self, q: crate::env::Quality) {
+        use crate::env::Quality;
+        self.style.set_quality(q);
+        self.env.shadow_samples = match q {
+            Quality::Low | Quality::Medium => 1,
+            Quality::High => 2,
+            Quality::Ultra => 4,
+        };
     }
 
     /// Makes occupancy cells (shadows, AO, fog, paths, particle collisions) `cell` metres

@@ -84,6 +84,9 @@ fn main() -> Result<()> {
   filtered queries, joints and ropes, triggers, an event queue, fire, holes by hardness,
   paint, voxel building, path finding, debug drawing, `.vox` import, slow motion, camera
   shake, carrying and throwing. Use them before writing your own.
+- Sky and mood: `world.weather = Weather::fair()` (or `set_weather(Weather::storm(), 20.0)`
+  to blend), `world.set_quality(Quality::Medium)` for slower GPUs, `style.gi` to tone the
+  bounced light up or down. Lightning arrives as `Event::Lightning { distance, .. }`.
 - Use `FirstPerson` for first-person movement, `procgen` for noise and shapes,
   `world.particles` presets for effects, `world.lights` for light, `World::scorch` for marks.
 - If a game needs something general that the engine lacks, add it to the engine (with

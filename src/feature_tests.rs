@@ -216,3 +216,45 @@ fn voxel_sum_stays_exact_through_edits() {
     assert!((b.voxel_sum - exact).length() < 1e-6, "{} vs {}", b.voxel_sum, exact);
 }
 
+
+#[test]
+fn occupancy_keeps_materials_and_finds_roofs() {
+    let (mut w, m) = world();
+    // A roof 2 m up over x, z in [0, 1).
+    add(&mut w, Vec3::new(0.0, 2.0, 0.0), IVec3::new(10, 1, 10), false, |v| v.fill_box(IVec3::ZERO, IVec3::new(9, 0, 9), m.wood));
+    w.refresh_occupancy();
+    assert_eq!(w.occupancy.material_at(Vec3::new(0.5, 2.05, 0.5)), m.wood);
+    assert_eq!(w.occupancy.material_at(Vec3::new(2.0, -0.1, 2.0)), m.stone);
+    let under_roof = w.occupancy.top_below(0.5, 0.5, 5.0).unwrap();
+    assert!((under_roof - 2.1).abs() < 1e-3, "roof top {under_roof}");
+    let open = w.rain_lands_at(2.0, 2.0, 5.0).unwrap();
+    assert!(open.abs() < 1e-3, "floor top {open}");
+    assert!(w.occupancy.top_below(0.5, 0.5, 1.0).unwrap().abs() < 1e-3, "below the roof: the floor");
+}
+
+#[test]
+fn weather_blends_wets_and_strikes() {
+    use crate::weather::Weather;
+    let (mut w, _) = world();
+    w.set_weather(Weather::storm(), 10.0);
+    for _ in 0..300 {
+        w.update_weather(1.0 / 60.0, Vec3::ZERO);
+    }
+    assert!(w.weather.rain > 0.3 && w.weather.rain < 0.8, "half way: {}", w.weather.rain);
+    for _ in 0..(60 * 60) {
+        w.update_weather(1.0 / 60.0, Vec3::ZERO);
+    }
+    assert_eq!(w.weather, Weather::storm());
+    assert!(w.weather_target().is_none());
+    assert!(w.wetness() > 0.9, "wet after a minute of storm: {}", w.wetness());
+    assert_eq!(w.particles.wind, Vec3::from(Weather::storm().wind));
+    assert!(w.cloud_offset().length() > 100.0, "clouds drift");
+    assert!(w.take_events().iter().any(|e| matches!(e, Event::Lightning { distance, .. } if *distance >= 300.0)), "lightning in a minute of storm");
+    // Clear skies: things dry, the wind is handed back.
+    w.set_weather(Weather::clear(), 0.0);
+    for _ in 0..(60 * 60) {
+        w.update_weather(1.0 / 60.0, Vec3::ZERO);
+    }
+    assert!(w.wetness() < 0.7, "drying: {}", w.wetness());
+    assert_eq!(w.particles.wind, Vec3::ZERO);
+}

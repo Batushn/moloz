@@ -115,6 +115,8 @@ pub struct Style {
     pub saturation: f32,
     /// 1 = unchanged, >1 = punchier.
     pub contrast: f32,
+    /// Darkening towards the corners like a real lens (cos⁴ falloff, stronger with a wider
+    /// field of view): 0 = off, 0.25 = natural, 1 = heavy.
     pub vignette: f32,
     /// Random per-voxel brightness variation (0..1).
     pub voxel_jitter: f32,
@@ -155,9 +157,70 @@ pub struct Style {
     /// Fraction of the window's resolution the 3D image is rendered at, then upscaled
     /// (1 = native, 0.75 ≈ 1.8× fewer pixels, 0.5 = 4× fewer). The UI stays sharp.
     pub render_scale: f32,
+    /// Global illumination: light bouncing off lit surfaces and glowing voxels onto their
+    /// surroundings, traced through the occupancy grid into a grid of light probes.
+    /// 0 = off (flat sky light), 1 = physically right, more = exaggerated bounce.
+    pub gi: f32,
+    /// Rays per probe update (8..64). More = less flicker after big changes, costs more.
+    pub gi_rays: f32,
+    /// Reflections that miss on screen are traced through the occupancy grid (1 = on, 0 = sky only).
+    pub rt_reflections: f32,
+    /// Volumetric clouds: 0 = flat cheap clouds, 0.5 = fewer steps, 1 = full, 2 = finest.
+    pub clouds: f32,
+    /// How many rain streaks / snow flakes are drawn (1 = full, 0 = none; splashes and wet
+    /// surfaces stay).
+    pub precipitation: f32,
     /// Debug view instead of the picture: 0 = off, 1 = lit scene without fog or haze,
-    /// 2 = normals, 3 = volumetric fog light only, 4 = distance.
+    /// 2 = normals, 3 = volumetric fog light only, 4 = distance, 5 = global illumination only.
     pub debug: f32,
+}
+
+/// Quality presets for `World::set_quality`: what to give up on slower GPUs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quality {
+    /// Integrated GPUs: 0.67 render scale, no GI or traced reflections, flat clouds.
+    Low,
+    /// 0.85 render scale, GI with few rays, fewer cloud steps.
+    Medium,
+    /// The default.
+    High,
+    /// More shadow, GI and cloud samples.
+    Ultra,
+}
+
+impl Quality {
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "low" => Self::Low,
+            "medium" => Self::Medium,
+            "high" => Self::High,
+            "ultra" => Self::Ultra,
+            _ => return None,
+        })
+    }
+}
+
+impl Style {
+    /// Applies a quality preset to the cost-related knobs only (looks are left alone).
+    pub fn set_quality(&mut self, q: Quality) {
+        let (scale, gi_on, rays, rt, clouds, precip, ssr) = match q {
+            Quality::Low => (0.67, false, 8.0, 0.0, 0.0, 0.4, 0.0),
+            Quality::Medium => (0.85, true, 8.0, 0.0, 0.5, 0.7, 1.0),
+            Quality::High => (1.0, true, 16.0, 1.0, 1.0, 1.0, 1.0),
+            Quality::Ultra => (1.0, true, 32.0, 1.0, 2.0, 1.0, 1.0),
+        };
+        self.render_scale = scale;
+        if !gi_on {
+            self.gi = 0.0;
+        } else if self.gi == 0.0 {
+            self.gi = 1.0;
+        }
+        self.gi_rays = rays;
+        self.rt_reflections = rt;
+        self.clouds = clouds;
+        self.precipitation = precip;
+        self.ssr = ssr;
+    }
 }
 
 impl Default for Style {
@@ -188,6 +251,11 @@ impl Default for Style {
             ssr: 1.0,
             crosshair: 0.0,
             render_scale: 1.0,
+            gi: 1.0,
+            gi_rays: 16.0,
+            rt_reflections: 1.0,
+            clouds: 1.0,
+            precipitation: 1.0,
             debug: 0.0,
         }
     }

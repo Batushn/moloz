@@ -74,10 +74,15 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     let blotch = textureSample(ripple, rep, in.world.xz * 0.35 + t * vec2f(0.015, 0.02)).b;
     let detail = (r1 + r2 * 0.6) * 0.22 * (1.0 - smoothstep(10.0, 120.0, dist));
     var n = normalize(vec3f(w.normal.x + detail.x, w.normal.y, w.normal.z + detail.y));
+    if g.weather.z > 0.0 && dist < 40.0 {
+        let tilt = rain_ripples(in.world.xz, t) * 1.5 * (1.0 - dist / 40.0);
+        n = normalize(n + vec3f(tilt.x, 0.0, tilt.y));
+    }
 
     let opaque0 = dist_at(uv);
     let thick0 = max(opaque0 - dist, 0.0);
-    let light = g.sun_color.rgb * max(g.to_sun.y, 0.0) * 0.35 + sky_irradiance(vec3f(0.0, 1.0, 0.0));
+    let sun_vis = cloud_shadow(in.world);
+    let light = g.sun_color.rgb * sun_vis * max(g.to_sun.y, 0.0) * 0.35 + sky_irradiance(vec3f(0.0, 1.0, 0.0));
 
     if under {
         // From below: the world above, wobbling; beyond the critical angle the surface
@@ -116,6 +121,7 @@ fn fs(in: VsOut) -> @location(0) vec4f {
     let hv = normalize(v + g.to_sun.xyz);
     let nh = max(dot(n, hv), 0.0);
     var glint = pow(nh, 900.0) * 30.0 + pow(nh, 120.0) * 0.3;
+    glint *= sun_vis;
     if glint > 0.001 {
         glint *= visible(in.world + vec3f(0.0, 0.05, 0.0), g.to_sun.xyz, 60.0, 0, 128);
     }

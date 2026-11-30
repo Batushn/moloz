@@ -52,7 +52,7 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let depth = textureLoad(t_depth, px, 0);
     let is_sky = depth >= 1.0;
     let debug = i32(g.shadow_tint.w + 0.5);
-    if debug == 1 {
+    if debug == 1 || debug == 5 {
         return vec4f(color, 0.0);
     } else if debug == 2 {
         return vec4f(textureLoad(t_normal, px, 0).xyz * 0.5 + 0.5, 0.0);

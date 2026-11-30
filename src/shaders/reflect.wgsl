@@ -1,5 +1,5 @@
 // Reflections: adds what each shiny pixel reflects, found on screen (SSR) or, failing that,
-// from the sky and the occupancy grid. Prepended with ssr.wgsl.
+// traced through the occupancy grid (`env_fallback`). Prepended with ssr.wgsl.
 
 @group(1) @binding(0) var t_color: texture_2d<f32>; // lit scene from lighting.wgsl
 @group(1) @binding(1) var t_dist: texture_2d<f32>;
@@ -48,10 +48,14 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
             r = rr;
         }
     }
-    var radiance = env_fallback(p, n, r, rough);
+    // Screen-space first; trace (or fall back to the sky) only where that found nothing.
+    var hit = vec4f(0.0);
     if g.style_e.z > 0.5 && rough < 0.55 {
-        let hit = ssr(p + n * 0.02, r, frag.xy);
-        radiance = mix(radiance, hit.rgb, hit.a);
+        hit = ssr(p + n * 0.02, r, frag.xy);
+    }
+    var radiance = hit.rgb;
+    if hit.a < 0.99 {
+        radiance = mix(env_fallback(p, n, r, rough), hit.rgb, hit.a);
     }
     // Rare very bright hits on blurry surfaces become sparkling noise; tame them.
     let limit = mix(64.0, 2.0, smoothstep(0.05, 0.4, rough));

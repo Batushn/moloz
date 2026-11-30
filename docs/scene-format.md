@@ -13,6 +13,7 @@ Unknown fields are errors.
   "camera": { "pos": [7.5, 4.2, 11], "yaw": 33, "pitch": -14, "fov": 65 },
   "environment": { /* see below */ },
   "style": { /* see below */ },
+  "weather": { /* optional, see below */ },
   "materials": [ /* at least one */ ],
   "bodies": [ /* at least one */ ],
   "lights": [ /* optional */ ],
@@ -111,7 +112,7 @@ Every shape takes an optional `pattern` that mixes in a second material:
 | `outline_color` | `"#1b1622"` | lines multiply the surface colour by this |
 | `posterize` | 0 | brightness steps per channel; 0 = smooth |
 | `saturation` | 1 | 0 = grey, >1 = vivid |
-| `vignette` | 0.25 | |
+| `vignette` | 0.25 | lens darkening towards the corners (cos⁴ falloff, stronger with a wide `fov`) |
 | `voxel_jitter` | 0.08 | random brightness per voxel |
 | `grid` | 0.12 | darkening along voxel edges |
 | `exposure` | 1 | |
@@ -132,9 +133,32 @@ Every shape takes an optional `pattern` that mixes in a second material:
 | `ssr` | 1 | screen-space reflections |
 | `render_scale` | 1 | 3D resolution as a fraction of the window (0.5–1); the UI stays sharp |
 | `crosshair` | 0 | size in pixels of a dot at the screen centre |
-| `debug` | 0 | 1 = lighting only, 2 = normals, 3 = fog, 4 = distance |
+| `gi` | 1 | global illumination (bounced light, glowing voxels lighting their surroundings); 0 = flat sky light |
+| `gi_rays` | 16 | rays per light-probe update (8..64): fewer = cheaper, more = less flicker |
+| `rt_reflections` | 1 | reflections that miss on screen are traced through the voxel world |
+| `clouds` | 1 | 0 = flat clouds only, 0.5 = cheaper, 1 = full volumetric, 2 = finest |
+| `precipitation` | 1 | share of rain streaks / snowflakes drawn |
+| `debug` | 0 | 1 = lighting only, 2 = normals, 3 = fog, 4 = distance, 5 = GI only |
 
 `scenes/cozy.json` uses all of these for a soft pastel diorama look.
+
+## weather
+
+Clouds, rain, snow, wind and lightning (`src/weather.rs`). Presets in code:
+`Weather::clear() / fair() / cloudy() / overcast() / rain() / storm() / snow() / fog()`.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `clouds` | 0 | sky covered by clouds: 0 = clear, 0.4 = fair, 1 = overcast |
+| `cloud_density` | 0.6 | how thick and dark the clouds are |
+| `cloud_altitude` | 1400 | cloud base height, metres |
+| `cloud_thickness` | 1600 | layer thickness, metres (thin = flat stratus) |
+| `cloud_scale` | 1 | size of the cloud shapes |
+| `rain` | 0 | 0..1 |
+| `snow` | 0 | 0..1 |
+| `wind` | `[0, 0, 0]` | m/s; drifts clouds, slants rain, carries smoke |
+| `lightning` | 0 | strikes per minute |
+| `haze` | 0 | extra distance haze per metre |
 
 ## lights
 

@@ -30,6 +30,15 @@ struct Globals {
     outline_color: vec4f,    // rgb, w = angle one pixel covers (radians)
     shadow_tint: vec4f,      // rgb, w = debug view (see Style::debug)
     output: vec4f,           // final image size: width, height, 1/width, 1/height (screen = output × render scale)
+    clouds: vec4f,           // coverage, density, base altitude, thickness (coverage 0 = no clouds)
+    clouds_b: vec4f,         // drift x, drift z (metres), shape scale, ray-march quality (0 = flat clouds only)
+    weather: vec4f,          // wetness, snow cover, rain, snowfall
+    flash: vec4f,            // xyz = direction lightning lights the scene from, w = brightness
+    wind: vec4f,             // xyz = wind in m/s, w = 1 when reflections are traced through the occupancy grid
+    gi: vec4f,               // probe grid size xyz, w = bounce strength (0 = GI off)
+    gi_grid: vec4f,          // xyz = position of probe (0,0,0), w = spacing in metres
+    gi_update: vec4f,        // rays per probe, probes updated every Nth frame, blend weight, 1 = update every probe
+    precip: vec4f,           // raindrops drawn, snowflakes drawn, unused, unused
 }
 
 // Must match `LightGpu` in render.rs.
@@ -45,6 +54,10 @@ struct Light {
 @group(0) @binding(2) var occ: texture_3d<f32>;
 @group(0) @binding(3) var lin: sampler;              // linear, clamp to edge
 @group(0) @binding(4) var<storage, read> lights: array<Light>;
+@group(0) @binding(5) var noise_tex: texture_3d<f32>; // tiling cloud noise: r = Perlin-Worley, gba = Worley octaves
+@group(0) @binding(6) var wrap: sampler;               // linear, repeat
+@group(0) @binding(7) var probes: texture_3d<f32>;     // GI: face f of probe c at (c.x, c.y, c.z + f * size.z); a = valid
+@group(0) @binding(8) var shelter: texture_2d<f32>;    // per occupancy column: index of the top solid cell + 1 (0 = open sky)
 
 const PI = 3.14159265;
 
@@ -252,4 +265,291 @@ fn caustics(p: vec2f, t: f32) -> f32 {
     c /= 4.0;
     c = 1.17 - pow(c, 1.4);
     return clamp(pow(abs(c), 8.0), 0.0, 3.0);
+}
+
+// --- Ray tracing through the occupancy grid ---
+
+struct Hit {
+    t: f32,      // distance along the ray, < 0 = nothing hit
+    n: vec3f,    // face that was hit (axis-aligned)
+    mat: u32,    // material id (palette row)
+}
+
+// Like `visible`, but returns what the ray hit: distance, face normal and material. A ray
+// that starts inside something solid reports no hit. `coarse` = 1 treats 2×2×2 blocks of
+// cells as solid once the ray is a few cells away (about half the steps; for GI).
+fn trace(ro: vec3f, rd_in: vec3f, max_dist: f32, max_iter: i32, coarse: i32) -> Hit {
+    var hit = Hit(-1.0, vec3f(0.0), 0u);
+    let vs = g.occ_origin.w;
+    let dims = g.occ_dims.xyz;
+    let top = i32(g.occ_dims.w) - 1;
+    let rd = select(rd_in, vec3f(1e-6), abs(rd_in) < vec3f(1e-6));
+    let inv = 1.0 / rd;
+    let p = (ro - g.occ_origin.xyz) / vs;
+    let t_max = max_dist / vs;
+    var t = 0.0;
+    var lvl = 0;
+    var axis = -1;
+    var floor_lvl = 0;
+    for (var i = 0; i < max_iter; i++) {
+        let q = p + rd * t;
+        if any(q < vec3f(0.0)) || any(q >= dims) {
+            return hit;
+        }
+        if coarse > 0 && t > 3.0 {
+            floor_lvl = 1;
+        }
+        let cs = f32(1 << u32(lvl));
+        let c = floor(q / cs);
+        let v = textureLoad(occ, vec3i(c), lvl).r;
+        if v > 0.0 {
+            if lvl <= floor_lvl {
+                if axis >= 0 {
+                    hit.t = t * vs;
+                    let s = -sign(rd);
+                    hit.n = select(select(vec3f(0.0, 0.0, s.z), vec3f(0.0, s.y, 0.0), axis == 1), vec3f(s.x, 0.0, 0.0), axis == 0);
+                    if lvl == 0 {
+                        hit.mat = u32(round(v * 255.0));
+                    } else {
+                        // A 2×2×2 block: take the material of the first solid cell in it.
+                        for (var k = 0; k < 8; k++) {
+                            let m = textureLoad(occ, vec3i(c) * 2 + vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1), 0).r;
+                            if m > 0.0 {
+                                hit.mat = u32(round(m * 255.0));
+                                break;
+                            }
+                        }
+                    }
+                }
+                return hit;
+            }
+            lvl -= 1;
+            continue;
+        }
+        let far_corner = (c + step(vec3f(0.0), rd)) * cs;
+        let tx = (far_corner - p) * inv;
+        let tm = min(min(tx.x, tx.y), tx.z);
+        axis = select(select(2, 1, tm == tx.y), 0, tm == tx.x);
+        t = tm + 0.002 * cs;
+        if t > t_max {
+            return hit;
+        }
+        lvl = min(lvl + 1, top);
+    }
+    return hit;
+}
+
+// Index of the top solid cell + 1 in the occupancy column under `p` (0 = nothing above ground).
+fn sky_open(p: vec3f) -> f32 {
+    let c = (p - g.occ_origin.xyz) / g.occ_origin.w;
+    if any(c.xz < vec2f(0.0)) || any(c.xz >= g.occ_dims.xz) {
+        return 1.0;
+    }
+    let top = textureLoad(shelter, vec2i(c.xz), 0).r;
+    return select(0.0, 1.0, c.y >= top - 0.02);
+}
+
+// --- Sky and clouds ---
+
+fn remap(v: f32, lo: f32, hi: f32) -> f32 {
+    return clamp((v - lo) / max(hi - lo, 1e-4), 0.0, 1.0);
+}
+
+// The sky dome's colour without the sun (what lights things from all around).
+fn sky_dome(rd: vec3f) -> vec3f {
+    let up = clamp(rd.y, -1.0, 1.0);
+    let c = mix(g.sky_horizon.rgb, g.sky_zenith.rgb, pow(max(up, 0.0), 0.55));
+    return mix(c, g.ground.rgb, smoothstep(0.0, -0.35, up));
+}
+
+// Weather map: how cloudy the sky is above a spot (0..1), drifting with the wind.
+fn cloud_coverage(xz: vec2f) -> f32 {
+    let c = g.clouds.x;
+    if c <= 0.0 {
+        return 0.0;
+    }
+    let uv = (xz + g.clouds_b.xy) / (g.clouds_b.z * 14000.0);
+    let a = textureSampleLevel(noise_tex, wrap, vec3f(uv, 0.37), 0.0).r;
+    let b = textureSampleLevel(noise_tex, wrap, vec3f(uv * 3.3 + 0.21, 0.71), 0.0).g;
+    let n = a * 0.72 + b * 0.28;
+    let th = mix(0.78, 0.18, c);
+    return max(smoothstep(th, th + 0.22, n), smoothstep(0.88, 1.0, c));
+}
+
+// Cloud density at `p` (h01 = height inside the layer, 0..1); `detail` adds the fine erosion.
+fn cloud_density(p: vec3f, h01: f32, detail: bool) -> f32 {
+    return cloud_density_at(p, h01, detail, cloud_coverage(p.xz));
+}
+
+// The same with the weather map's coverage already known (it changes over kilometres).
+fn cloud_density_at(p: vec3f, h01: f32, detail: bool, cov: f32) -> f32 {
+    if cov <= 0.002 || h01 <= 0.0 || h01 >= 1.0 {
+        return 0.0;
+    }
+    // Rounded bottoms; sparse clouds stay low, dense ones tower.
+    let top = mix(0.45, 1.0, cov);
+    let profile = smoothstep(0.0, 0.1, h01) * smoothstep(top, top * 0.45, h01);
+    let q = (p + vec3f(g.clouds_b.x, 0.0, g.clouds_b.y)) / (g.clouds_b.z * 2400.0);
+    let s = textureSampleLevel(noise_tex, wrap, q, 0.0);
+    let worley = s.g * 0.625 + s.b * 0.25 + s.a * 0.125;
+    let base = remap(s.r, -(1.0 - worley) * 0.9, 1.0);
+    var d = remap(base * profile, 1.0 - cov, 1.0) * cov;
+    if detail && d > 0.0 {
+        let e = textureSampleLevel(noise_tex, wrap, q * 6.1 + vec3f(0.0, g.cam_pos.w * 0.002, 0.0), 0.0);
+        let fine = e.g * 0.625 + e.b * 0.25 + e.a * 0.125;
+        d = remap(d, fine * mix(0.35, 0.15, h01), 1.0);
+    }
+    return d;
+}
+
+// Extinction per metre for density 1.
+fn cloud_sigma() -> f32 {
+    return 0.03 * g.clouds.y;
+}
+
+// Share of sunlight that gets through the clouds to `p` (cheap: one look at the layer).
+fn cloud_shadow(p: vec3f) -> f32 {
+    if g.clouds.x <= 0.0 {
+        return 1.0;
+    }
+    let L = g.to_sun.xyz;
+    let mid = g.clouds.z + g.clouds.w * 0.3;
+    let q = p + L * (mid - p.y) / max(L.y, 0.08);
+    let d = cloud_density(q, 0.3, false);
+    return mix(1.0, exp(-d * cloud_sigma() * g.clouds.w * 0.35), 0.93);
+}
+
+// Light colour of a cloud lit from above and around (used by the cheap clouds).
+fn cloud_light(d: f32) -> vec3f {
+    let amb = sky_dome(vec3f(0.0, 1.0, 0.0)) * g.sky_zenith.w * 1.1 + vec3f(0.75, 0.8, 1.0) * g.flash.w * 2.0;
+    let sun = g.sun_color.rgb * max(g.to_sun.y, 0.05) * 0.9 * exp(-d * 2.5);
+    return amb * (1.0 - d * 0.4) + sun;
+}
+
+// Clouds the cheap way, for reflections and GI rays: one density look-up where the ray
+// crosses the layer. rgb = light from the clouds, a = how much of the sky behind shows.
+fn clouds_flat(rd: vec3f) -> vec4f {
+    if g.clouds.x <= 0.0 || rd.y <= 0.01 {
+        return vec4f(0.0, 0.0, 0.0, 1.0);
+    }
+    let mid = g.clouds.z + g.clouds.w * 0.3;
+    let t = (mid - g.cam_pos.y) / rd.y;
+    let p = g.cam_pos.xyz + rd * t;
+    let d = cloud_density(p, 0.3, false);
+    let od = d * cloud_sigma() * g.clouds.w * 0.5 / pow(rd.y, 0.4);
+    let fade = exp(-t * 0.00004);
+    let a = (1.0 - exp(-od)) * fade;
+    return vec4f(cloud_light(clamp(od * 0.05, 0.0, 1.0)) * a, 1.0 - a);
+}
+
+// What the sky looks like in direction `rd` with the cheap clouds (no sun disc).
+fn sky_cheap(rd: vec3f) -> vec3f {
+    let c = clouds_flat(rd);
+    return sky_base(rd) * c.a + c.rgb;
+}
+
+// --- Global illumination probes ---
+
+fn probe_texel(c: vec3i, f: i32) -> vec4f {
+    return textureLoad(probes, vec3i(c.x, c.y, c.z + f * i32(g.gi.z)), 0);
+}
+
+// Light arriving at a surface facing `n` at `p` (the surface point itself), from the 8
+// probes around it. Probes behind the surface are ignored, which keeps light from leaking
+// through walls and floors.
+fn gi_irradiance(p: vec3f, n: vec3f) -> vec3f {
+    let spacing = g.gi_grid.w;
+    let size = vec3i(g.gi.xyz);
+    let sp = p + n * spacing * 0.4;
+    let gp = clamp((sp - g.gi_grid.xyz) / spacing, vec3f(0.0), g.gi.xyz - 1.001);
+    let base = vec3i(floor(gp));
+    let f = gp - vec3f(base);
+    let nn = n * n;
+    let fx = select(1, 0, n.x >= 0.0);
+    let fy = select(3, 2, n.y >= 0.0);
+    let fz = select(5, 4, n.z >= 0.0);
+    var sum = vec3f(0.0);
+    var wsum = 0.0;
+    for (var k = 0; k < 8; k++) {
+        let o = vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        let c = min(base + o, size - 1);
+        let tri = select(1.0 - f, f, o == vec3i(1));
+        let dir = normalize(g.gi_grid.xyz + vec3f(c) * spacing - p + n * 1e-3);
+        var w = tri.x * tri.y * tri.z * (smoothstep(-0.25, 0.35, dot(dir, n)) + 0.003);
+        var e = vec4f(0.0);
+        if nn.x > 0.01 {
+            e += probe_texel(c, fx) * nn.x;
+        }
+        if nn.y > 0.01 {
+            e += probe_texel(c, fy) * nn.y;
+        }
+        if nn.z > 0.01 {
+            e += probe_texel(c, fz) * nn.z;
+        }
+        sum += e.rgb * w;
+        wsum += e.a * w;
+    }
+    if wsum < 1e-4 {
+        return sky_irradiance(n) * 0.3;
+    }
+    return sum / wsum;
+}
+
+// One face of the probe grid, trilinearly filtered (cheap: for fog and blurry reflections).
+fn gi_face(p: vec3f, f: i32) -> vec4f {
+    let gp = clamp((p - g.gi_grid.xyz) / g.gi_grid.w, vec3f(0.0), g.gi.xyz - 1.0);
+    let uvw = vec3f((gp.xy + 0.5) / g.gi.xy, (gp.z + 0.5 + f32(f) * g.gi.z) / (g.gi.z * 6.0));
+    return textureSampleLevel(probes, lin, uvw, 0.0);
+}
+
+// Light arriving from around direction `d` at `p`, from the filtered probes.
+fn gi_fast(p: vec3f, d: vec3f) -> vec3f {
+    let dd = d * d;
+    let e = gi_face(p, select(1, 0, d.x >= 0.0)) * dd.x + gi_face(p, select(3, 2, d.y >= 0.0)) * dd.y + gi_face(p, select(5, 4, d.z >= 0.0)) * dd.z;
+    if e.a < 1e-3 {
+        return sky_irradiance(d) * 0.3;
+    }
+    return e.rgb / e.a;
+}
+
+// Light leaving a surface found by a traced ray (diffuse only): sun, bounce, glow.
+// `level` > 0 traces the shadow through coarser cells (cheaper, softer; fine for GI).
+fn shade_hit(hp: vec3f, n: vec3f, mat: u32, shadows: bool, level: i32) -> vec3f {
+    let alb = textureLoad(palette, vec2i(i32(mat), 0), 0).rgb;
+    let props = textureLoad(palette, vec2i(i32(mat), 1), 0);
+    let L = g.to_sun.xyz;
+    let ndl = max(dot(n, L), 0.0);
+    var sun = vec3f(0.0);
+    if ndl > 0.0 {
+        var vis = cloud_shadow(hp);
+        if shadows && vis > 0.01 {
+            vis *= visible(hp + n * g.occ_origin.w * (0.6 + f32(level) * 1.5), L, 80.0, level, 96);
+        }
+        sun = g.sun_color.rgb * ndl * vis;
+    }
+    var indirect: vec3f;
+    if g.gi.w > 0.0 {
+        indirect = gi_fast(hp + n * g.gi_grid.w * 0.4, n);
+    } else {
+        indirect = sky_irradiance(n);
+    }
+    return alb * (1.0 - props.y) * (sun + indirect) + alb * props.z;
+}
+
+// Rings spreading where raindrops land on a puddle or water: a tilt (x, z) for the normal.
+fn rain_ripples(xz: vec2f, t: f32) -> vec2f {
+    var acc = vec2f(0.0);
+    for (var layer = 0; layer < 3; layer++) {
+        let q = xz * 3.5 + vec2f(f32(layer) * 0.37, f32(layer) * 0.71);
+        let id = floor(q);
+        let h = hash13(vec3f(id, f32(layer) * 7.0));
+        let age = fract(t * 1.3 + h);
+        let centre = vec2f(hash13(vec3f(id, 3.1 + f32(layer))), hash13(vec3f(id, 5.7 + f32(layer)))) * 0.6 + 0.2;
+        let to = fract(q) - centre;
+        let d = length(to);
+        let r = age * 0.42;
+        let ring = sin((d - r) * 55.0) * smoothstep(0.06, 0.0, abs(d - r)) * (1.0 - age);
+        acc += to / max(d, 1e-3) * ring;
+    }
+    return acc * 0.22 * g.weather.z;
 }

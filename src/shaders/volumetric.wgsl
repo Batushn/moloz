@@ -47,7 +47,7 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let jitter = ign(frag.xy);
     let L = g.to_sun.xyz;
     let phase_sun = phase_hg(dot(rd, L), select(g.fog.z, 0.3, under));
-    let ambient = sky_irradiance(vec3f(0.0, 1.0, 0.0)) * 0.3;
+    let flat_ambient = sky_irradiance(vec3f(0.0, 1.0, 0.0)) * 0.3;
     let count = u32(g.misc.y);
     var transmit = 1.0;
     var light = vec3f(0.0);
@@ -78,7 +78,18 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
             continue;
         }
 
-        var sun_vis = visible(p, L, 40.0, 2, 24);
+        var sun_vis = cloud_shadow(p);
+        if sun_vis > 0.02 {
+            sun_vis *= visible(p, L, 40.0, 2, 24);
+        }
+        // Fog in a dark room is lit by the room, not by the open sky.
+        var ambient = flat_ambient;
+        if g.gi.w > 0.0 {
+            let up = gi_face(p, 2);
+            if up.a > 1e-3 {
+                ambient = up.rgb / up.a * 0.3;
+            }
+        }
         if under {
             sun_vis *= exp(-(g.water.x - p.y) / g.water.y * 2.0);
         }
