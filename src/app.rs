@@ -373,7 +373,7 @@ impl Engine {
             let t = Instant::now();
             self.world.step(FIXED_STEP);
             let ms = t.elapsed().as_secs_f32() * 1000.0;
-            if ms > 8.0 && std::env::var_os("MOLOZ_SLOW").is_some() {
+            if ms > crate::world::slow_ms() && crate::world::tracing() {
                 eprintln!("[frame {}] slow physics step: {ms:.1} ms, {} bodies", self.frame, self.world.body_count());
             }
             self.accumulator -= FIXED_STEP;
@@ -509,7 +509,11 @@ fn run_headless(engine: &mut Engine, game: &mut dyn Game, opts: &Options, path: 
         let (mut sim, mut draw) = (0.0, 0.0);
         let mut frames = Vec::with_capacity(opts.bench as usize);
         let (mut worst_update, mut worst_gpu) = ((0.0f64, 0u64), (0.0f32, 0u64));
-        for _ in 0..opts.bench {
+        // MOLOZ_TIMELINE=N: a line every N frames, to see whether anything degrades over time.
+        let timeline: u32 = std::env::var("MOLOZ_TIMELINE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut seg = (0.0f64, 0.0f64, 0.0f64, 0.0f32, 0u32);
+        let mut laps = ([0.0f32; 5], [0.0f32; 5]);
+        for i in 0..opts.bench {
             let t = Instant::now();
             let frame = engine.frame;
             engine.tick(game, FIXED_STEP);
@@ -527,6 +531,37 @@ fn run_headless(engine: &mut Engine, game: &mut dyn Game, opts: &Options, path: 
             frames.push(ms);
             if renderer.gpu_last_frame_ms() > worst_gpu.0 {
                 worst_gpu = (renderer.gpu_last_frame_ms(), frame);
+            }
+            if timeline > 0 {
+                seg = (seg.0 + u, seg.1 + ms, seg.2.max(u * 1000.0 + ms), seg.3 + renderer.gpu_last_frame_ms(), seg.4 + 1);
+                for k in 0..5 {
+                    laps.0[k] += renderer.cpu_last[k];
+                    laps.1[k] = laps.1[k].max(renderer.cpu_last[k]);
+                }
+                if (i + 1) % timeline == 0 {
+                    let n = seg.4 as f64;
+                    let w = &engine.world;
+                    println!(
+                        "t {:>6}: update {:.2} ms, render {:.2} ms, worst frame {:.1} ms, gpu {:.2} ms | bodies {} ({} dynamic), particles {}, palette {}, fires {}, gpu bodies {}",
+                        engine.frame,
+                        seg.0 / n * 1000.0,
+                        seg.1 / n,
+                        seg.2,
+                        seg.3 / seg.4 as f32,
+                        w.body_count(),
+                        w.bodies().filter(|(_, b)| b.dynamic).count(),
+                        w.particles.list.len(),
+                        w.palette.materials().len(),
+                        w.fire_count(),
+                        renderer.body_count()
+                    );
+                    let names = ["occupancy", "bodies", "particles", "encode", "wait"];
+                    let parts: Vec<String> = (0..5).map(|k| format!("{} {:.2}/{:.1}", names[k], laps.0[k] / seg.4 as f32, laps.1[k])).collect();
+                    println!("         render cpu avg/worst ms: {}", parts.join(", "));
+                    println!("         {}", engine.world.diagnostics());
+                    seg = (0.0, 0.0, 0.0, 0.0, 0);
+                    laps = ([0.0; 5], [0.0; 5]);
+                }
             }
         }
         println!(
@@ -548,6 +583,18 @@ fn run_headless(engine: &mut Engine, game: &mut dyn Game, opts: &Options, path: 
             draw / n,
             worst,
             1000.0 / (sim / n * 1000.0 + draw / n)
+        );
+        let (reserved, used, tables) = renderer.voxel_memory();
+        let dense: u64 = engine.world.bodies().filter(|(_, b)| b.visible).map(|(_, b)| {
+            let s = b.volume.size().as_u64vec3();
+            s.x * s.y * s.z + s.x.div_ceil(8) * s.y.div_ceil(8) * s.z.div_ceil(8) * 4
+        }).sum();
+        println!(
+            "voxel gpu memory: {:.1} MB in bricks ({:.1} MB reserved) + {:.1} MB tables; dense textures would need {:.1} MB",
+            used as f64 / 1048576.0,
+            reserved as f64 / 1048576.0,
+            tables as f64 / 1048576.0,
+            dense as f64 / 1048576.0
         );
         let c = renderer.cpu_ms;
         println!("cpu ms in render: occupancy {:.2}, bodies {:.2}, particles {:.2}, encode+submit {:.2}", c[0], c[1], c[2], c[3]);

@@ -34,6 +34,7 @@ general enough for other games.
 | `src/gpu_timer.rs` | GPU time per render pass (timestamp queries). |
 | `src/scene.rs` | JSON scene files → `World`. Format: `docs/scene-format.md`. Scenes: `scenes/`. |
 | `src/render.rs` | wgpu renderer; the pass list is at the top of the file. |
+| `src/brickpool.rs` | GPU voxel storage: one pool of 8³ bricks shared by all bodies, a brick table per body. |
 | `src/shaders/` | One file per pass. `common.wgsl` is prepended to all but `bricks.wgsl`; `ssr.wgsl` also to `reflect` and `water`. |
 | `src/app.rs` | Window loop, `Engine`, `Game` trait, headless mode, `--do` commands. |
 | `src/ui.rs` | Immediate-mode UI: `rect`, `panel`, `text`, `button`. Virtual 720-tall coordinates. |
@@ -70,11 +71,17 @@ $V scenes/cozy.json --shot shots/c.png --do "style posterize 5" --do "env fog_de
 ```
 
 `--bench` prints wall time per frame, CPU time inside `render`, **GPU milliseconds per
-pass** plus the whole GPU frame, and the worst update / GPU frame with its frame number (put
-an event like `--do "40: blast X Y Z"` inside the bench to catch hitches). Use it before and
+pass** plus the whole GPU frame, the worst update / GPU frame with its frame number (put
+an event like `--do "40: blast X Y Z"` inside the bench to catch hitches), and voxel GPU
+memory (brick pool vs what dense textures would take). `MOLOZ_TIMELINE=N` adds a line
+every N bench frames (update, render, worst frame, render CPU per stage, body/particle
+counts, RSS, physics and internal collection sizes): run a long bench with periodic blasts
+to check that nothing degrades over time. Use it before and
 after any rendering or destruction change. Screenshots render 24 warm-up frames first so TAA
 and auto exposure settle; `--live` instead draws every simulated frame (TAA in motion).
-`MOLOZ_SLOW=1` prints any physics step slower than 8 ms. `MOLOZ_STRUCT=1` prints structural
+`MOLOZ_SLOW=1` prints any physics step slower than 8 ms (`MOLOZ_SLOW=3`: 3 ms) with where
+its time went, slow `after_edit` parts (loose pieces, splitting, necks), slow occupancy
+refreshes (static/dynamic/mips cells) and oversized dynamic stamps. `MOLOZ_STRUCT=1` prints structural
 decisions (what fell, why, neck sizes, hinge bend and force); `MOLOZ_IMPACTS=1` prints every
 impact the engine turned into damage. `MOLOZ_TRACE=1` (window) prints
 every 2 s where frame time goes: tick, swapchain acquire, render (CPU), present, GPU frame.
@@ -92,9 +99,9 @@ Commands (`Engine::command` in `app.rs`): `cam X Y Z YAW PITCH`, `look X Y Z`,
 prints where the time of any slow `World::step` went (settle, physics, loads, fire…). Add new ones there when a feature needs scripting.
 A game adds its own by implementing `Game::command` (see `../games/CLAUDE.md` for theirs).
 
-Reference numbers (RTX 3070): viewer demo at 1280×720 ≈ 1.5 ms GPU; showcase at 1920×1080
-≈ 7.3 ms GPU per frame (fog ≈ 1.0, lighting 1.7 with 2 shadow rays, reflect 0.9); forest
-island (226 bodies, 4.3 M voxels) at 1600×900 ≈ 4.5 ms GPU, built in 0.5 s.
+Reference numbers (RTX 3070): showcase path 14 at 1920×1080 ≈ 4 ms GPU per frame; forest
+overview at 1920×1080 ≈ 5.3 ms GPU (gbuffer 1.8), 11.6 MB of voxel bricks where dense
+textures took 32 MB; blasts cost 2–7 ms CPU, with no lasting slowdown over 40 blasts.
 
 ## Conventions
 
@@ -111,11 +118,15 @@ island (226 bodies, 4.3 M voxels) at 1600×900 ≈ 4.5 ms GPU, built in 0.5 s.
 
 Deferred, HDR, physically based. In order (see the top of `render.rs`):
 
-1. **Bricks** (compute): after voxels change, mark which 8×8×8 bricks of a body hold
-   anything. Only the changed region is re-uploaded and re-marked (`Body::dirty`).
-2. **G-buffer**: each body is one draw call of its bounding box. The fragment shader walks
-   the view ray through the body's voxels, skipping empty bricks whole. Writes colour +
-   material id, normal, ray distance and depth. No meshes exist anywhere.
+1. **Upload** (`brickpool.rs`): changed regions (`Body::dirty`) are cut into 8×8×8 bricks;
+   non-empty bricks go into one shared GPU pool (a 3D texture that grows in depth), empty
+   ones give their slot back, and each body's brick table (one storage buffer for all)
+   says where its bricks are. GPU memory follows content, not bounding boxes, and new
+   debris never creates textures.
+2. **G-buffer**: each body inside the view frustum is one draw call of its bounding box.
+   The fragment shader walks the view ray through the body's bricks (empty ones in one
+   step) and voxels. Writes colour + material id, normal, ray distance and depth. No meshes
+   exist anywhere.
 3. **Lighting**: GGX shading using each material's `roughness`/`metallic` (palette row 1).
    Sun shadows are rays traced through the world occupancy grid's mip pyramid; AO samples
    the same mips. Point/spot lights loop over `world.lights` (optional traced shadows).
@@ -155,6 +166,20 @@ look (showcase): `volumetric`, `auto_exposure`, `anamorphic`, `lens_flare`, `chr
 with a loop variable only when they are `var`, not `let` (it silently misbehaved); `patch`
 is a reserved word. Effects applied before tone mapping lose contrast on bright pixels —
 that is why outline ink is applied in post, after tone mapping.
+
+### Keeping frames even (lessons from profiling)
+
+- Occupancy is refreshed only where things changed: changed boxes are merged only when
+  that saves work, dynamic bodies are re-stamped only after moving a third of a voxel (or
+  changing voxels), and sparse or tilted bodies are splatted voxel by voxel instead of
+  sampling every cell of their box. Merging all boxes into one once cost 100–1600 ms per
+  frame with debris spread around the lab.
+- Dents grow a body only as far as voxels can move, and dynamic bodies that became mostly
+  empty are cropped (`shrink_to_fit`): a dented tower piece once had a 89×92×88 grid for 4 voxels.
+- Structural contacts are cached per body revision; centres of mass are kept incrementally.
+- `World::set_occupancy_cell(m)`: cells bigger than voxels (a cell is solid when any voxel
+  in it is). 2× the voxel size = 1/8 of the memory and cheaper shadow, AO and fog rays;
+  use it for big worlds or fine voxels (forest: `--occupancy 2`).
 
 ## Lights, water, particles
 
@@ -298,7 +323,11 @@ temperature/moisture noise, chunked terrain, parallel tree growth). Rules learne
 
 ## Known limits / next steps
 
-- One draw call and one 3D texture per body; fine for hundreds, not tens of thousands.
+- One draw call per visible body; fine for hundreds to a few thousand, not tens of thousands.
+  The brick indirection costs ~10% gbuffer time against the old per-body textures.
+- Each body's CPU `Volume` is still dense (its bounding box); big worlds are many bodies
+  (`add_chunked`). Occupancy is dense over the scene bounds (shrink it with
+  `set_occupancy_cell`).
 - A body is at most 512 voxels per axis. Big levels = several bodies.
 - Shadows and AO only exist inside the scene's `bounds`.
 - The occupancy texture is sized when the renderer starts; do not swap in a `World` with

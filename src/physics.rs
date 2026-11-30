@@ -549,4 +549,9 @@ impl Physics {
         let cuboid = Cuboid::new(((hi - lo) * 0.5).max(Vec3::splat(1e-3)));
         self.query_with(accept, |q| q.intersect_shape(Pose::from_translation((lo + hi) * 0.5), &cuboid).map(|(_, c)| c.user_data as u32).collect())
     }
+
+    /// (rigid bodies, colliders, joints, islands' active bodies) for diagnostics.
+    pub fn counts(&self) -> (usize, usize, usize, usize) {
+        (self.bodies.len(), self.colliders.len(), self.impulse_joints.len(), self.islands.active_bodies().count())
+    }
 }

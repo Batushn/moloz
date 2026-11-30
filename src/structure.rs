@@ -789,6 +789,44 @@ impl World {
 
     /// Adds empty space around a body (so dented metal has room to bulge), keeping every
     /// voxel where it is in the world.
+    /// Crops a dynamic body's grid to its solid voxels when it has become mostly empty (dents
+    /// grow grids, carving empties them). Keeps GPU memory, physics and shadow updates in
+    /// proportion to what is actually there. Bodies with joints keep their frame.
+    pub(crate) fn shrink_to_fit(&mut self, id: BodyId) {
+        let Some(b) = self.body(id) else { return };
+        if !b.dynamic || b.phys.is_none() || b.voxels == 0 {
+            return;
+        }
+        let size = b.volume.size();
+        if b.voxels * 3 > size.x as usize * size.y as usize * size.z as usize {
+            return;
+        }
+        if self.joints.values().any(|j| j.a == id || j.b == Some(id)) || self.hinges.iter().any(|h| h.piece == id || h.anchor == id) {
+            return;
+        }
+        let Some((volume, min)) = b.volume.cropped() else { return };
+        if volume.size() == size {
+            return;
+        }
+        let mut body = self.bodies_remove(id).expect("checked above");
+        let vs = self.voxel_size();
+        body.voxel_sum -= min.as_dvec3() * body.voxels as f64;
+        body.pos += body.rot * (min.as_vec3() * vs);
+        body.volume = volume;
+        body.revision += 1;
+        body.dirty.clear();
+        body.dirty.push((IVec3::ZERO, body.volume.size().as_ivec3() - 1));
+        body.moved = true;
+        if let Some(old) = body.phys.take() {
+            let (lin, ang) = self.physics.velocity(old);
+            self.physics.remove(old);
+            let h = self.physics.add(&body.volume, vs, body.pos, body.rot, true, body.stats.density, Self::body_surface(&body, id));
+            self.physics.set_velocity(h, lin, ang);
+            body.phys = Some(h);
+        }
+        self.bodies_insert(id, body);
+    }
+
     pub(crate) fn grow_body(&mut self, id: BodyId, lo: IVec3, hi: IVec3) {
         let Some(mut body) = self.bodies_remove(id) else { return };
         let max = IVec3::splat(crate::volume::Volume::MAX_DIM as i32);
@@ -837,27 +875,27 @@ impl World {
             if lo.cmpgt(hi).any() {
                 continue;
             }
-            // Make room first if the bulge would leave the body's grid.
-            let reach = r + depth / vs + 1.0;
-            let need_lo = (-(c - reach).floor().as_ivec3()).max(IVec3::ZERO);
-            let need_hi = ((c + reach).ceil().as_ivec3() - (size - 1)).max(IVec3::ZERO);
-            let has_metal = {
-                let mut found = false;
-                for z in lo.z..=hi.z {
-                    for y in lo.y..=hi.y {
-                        for x in lo.x..=hi.x {
-                            let m = body.volume.get(IVec3::new(x, y, z));
-                            if m != 0 && self.palette.get(m).is_some_and(|mat| mat.kind() == Behavior::Metal) {
-                                found = true;
-                            }
+            // Make room first if the bulge would leave the body's grid: voxels move at most
+            // `depth`, so grow around the metal that can move, not around the whole sphere.
+            let (mut mlo, mut mhi) = (IVec3::MAX, IVec3::MIN);
+            for z in lo.z..=hi.z {
+                for y in lo.y..=hi.y {
+                    for x in lo.x..=hi.x {
+                        let p = IVec3::new(x, y, z);
+                        let m = body.volume.get(p);
+                        if m != 0 && (p.as_vec3() + 0.5).distance(c) < r * 1.8 && self.palette.get(m).is_some_and(|mat| mat.kind() == Behavior::Metal) {
+                            mlo = mlo.min(p);
+                            mhi = mhi.max(p);
                         }
                     }
                 }
-                found
-            };
-            if !has_metal {
+            }
+            if mlo.cmpgt(mhi).any() {
                 continue;
             }
+            let push = (depth / vs).ceil() as i32 + 1;
+            let need_lo = (-(mlo - push)).max(IVec3::ZERO);
+            let need_hi = ((mhi + push) - (size - 1)).max(IVec3::ZERO);
             if need_lo != IVec3::ZERO || need_hi != IVec3::ZERO {
                 self.grow_body(id, need_lo, need_hi);
             }
@@ -937,9 +975,15 @@ impl World {
             } else {
                 self.physics.remove_voxels(phys, &removed);
                 self.physics.add_voxels(phys, &added);
-                self.static_dirty_push(self.world_box(&body));
+                // Only the cells the moved voxels touch, not the whole (possibly huge) body.
+                let (a, c) = (body.voxel_to_world(blo.as_vec3(), vs), body.voxel_to_world((bhi + 1).as_vec3(), vs));
+                self.static_dirty_push((a.min(c), a.max(c)));
             }
+            let dynamic = body.dynamic;
             self.bodies_insert(id, body);
+            if dynamic {
+                self.shrink_to_fit(id);
+            }
         }
         moved_total
     }
@@ -958,7 +1002,9 @@ impl World {
     /// An explosion: breaks a sphere, dents metal outwards in a larger one, scorches, throws
     /// loose things, and spawns fire, smoke and sparks.
     pub fn blast(&mut self, center: Vec3, radius: f32, power: f32) -> CarveResult {
+        let t0 = std::time::Instant::now();
         let result = self.carve_sphere(center, radius, power);
+        crate::world::trace_ms("blast: carve", t0);
         self.post(Event::Explosion { at: center, radius });
         self.shake_at(center, (radius / 1.5).min(2.0));
         self.flash_light(crate::light::Light { volumetric: 1.0, ..crate::light::Light::point(center + Vec3::Y * 0.3, "#ffb469", 60.0 * radius, 8.0 + radius * 6.0) }, 0.12);
@@ -1082,7 +1128,8 @@ impl World {
             if power >= 0.3 {
                 // Big heavy things punch big holes, under their whole footprint: centre the
                 // damage below the hitting body, on the contact plane.
-                let hitter = [a, b].iter().filter_map(|id| self.body(*id).filter(|bd| bd.dynamic)).max_by(|x, y| x.voxels.cmp(&y.voxels));
+                let hitter_id = [a, b].into_iter().filter(|id| self.body(*id).is_some_and(|bd| bd.dynamic)).max_by_key(|id| self.body(*id).map_or(0, |bd| bd.voxels));
+                let hitter = hitter_id.and_then(|id| self.body(id));
                 let (size, centre) = hitter.map_or((0.0, point), |bd| {
                     let (lo, hi) = self.world_box(bd);
                     let c = (lo + hi) * 0.5;
@@ -1091,7 +1138,13 @@ impl World {
                 });
                 let reach = (power / 4.0).min(1.0);
                 let radius = (0.06 + impulse / 60_000.0 + size * 0.6 * reach).min(1.2);
-                self.carve_sphere(centre.lerp(point, 1.0 - reach), radius, power);
+                // The hitter breaks only if it is the weaker of the two (a bottle on stone
+                // shatters, a steel block on stone does not).
+                let strength = |id: u32| self.body(id).map_or(f32::INFINITY, |bd| bd.stats.strength);
+                let hitter = hitter_id;
+                let other = if hitter == Some(a) { b } else { a };
+                let spare = hitter.filter(|&h| strength(h) >= strength(other));
+                self.carve_sphere_where(centre.lerp(point, 1.0 - reach), radius, power, |id| Some(id) != spare);
             }
         }
     }

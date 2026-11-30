@@ -41,6 +41,10 @@ frames continue counting after `--frames`).
 
 - `MOLOZ_SLOW=1` prints physics steps slower than 8 ms and, per slow `World::step`, how long
   settle, physics, impacts, loads, joints/triggers, fire and debris took.
+- Long sessions: `MOLOZ_TIMELINE=500 BIN --shot x.png --bench 6000 --do "100: blast …" --do
+  "250: blast …" …` prints a line per 500 frames; render CPU, worst frame, RSS and the
+  collection sizes must stay flat. The machine may be busy (check `uptime`): judge by
+  counts and GPU ms, not by one noisy CPU number.
 - `MOLOZ_TRACE=1` (window only) prints every 2 s where frame time goes: tick, acquire,
   render (CPU), present, GPU.
 - Windowed fps on Wayland is capped by the monitor's refresh even with `--novsync`, and a

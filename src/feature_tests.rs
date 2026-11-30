@@ -215,3 +215,4 @@ fn voxel_sum_stays_exact_through_edits() {
     let exact = crate::world::voxel_sum(&b.volume);
     assert!((b.voxel_sum - exact).length() < 1e-6, "{} vs {}", b.voxel_sum, exact);
 }
+

@@ -45,8 +45,9 @@ pub struct Body {
     /// Drawing scale (1 = world voxel size). Only for ghosts that cast no shadow, e.g. a
     /// finely detailed weapon in a first-person view; physics and shadows ignore it.
     pub scale: f32,
-    /// Cells this body was last stamped into (dynamic bodies only).
+    /// Cells this body was last stamped into (dynamic bodies only), and the pose it had then.
     last_stamp: Option<CellBox>,
+    stamp_pose: Option<(Vec3, Quat, u32)>,
     pub(crate) moved: bool,
     /// Voxel boxes changed since the renderer last uploaded this body.
     pub(crate) dirty: Vec<(IVec3, IVec3)>,
@@ -74,6 +75,28 @@ pub struct Body {
     /// Sum of the local grid positions of all solid voxels, kept up to date with every edit,
     /// so the centre of mass of a huge static body costs nothing (`voxel_sum / voxels`).
     pub(crate) voxel_sum: DVec3,
+}
+
+/// True when `MOLOZ_SLOW` is set: slow operations print where their time went.
+pub(crate) fn tracing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MOLOZ_SLOW").is_some())
+}
+
+/// Milliseconds above which a step counts as slow: `MOLOZ_SLOW=N` (default 8).
+pub fn slow_ms() -> f32 {
+    static MS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| std::env::var("MOLOZ_SLOW").ok().and_then(|v| v.parse().ok()).unwrap_or(8.0))
+}
+
+/// Prints `label: ms` when tracing and the time since `since` exceeds 1 ms.
+pub(crate) fn trace_ms(label: &str, since: std::time::Instant) {
+    if tracing() {
+        let ms = since.elapsed().as_secs_f32() * 1000.0;
+        if ms > 1.0 {
+            eprintln!("  {label}: {ms:.2} ms");
+        }
+    }
 }
 
 /// Sum of the grid positions of a volume's solid voxels.
@@ -365,6 +388,7 @@ impl World {
             shadow: true,
             visible: true,
             last_stamp: None,
+            stamp_pose: None,
             moved: true,
         };
         if !dynamic {
@@ -393,6 +417,7 @@ impl World {
             shadow,
             visible: true,
             last_stamp: None,
+            stamp_pose: None,
             moved: true,
             dirty: Vec::new(),
             voxels,
@@ -532,9 +557,14 @@ impl World {
     /// Destroys voxels inside a world-space sphere. A voxel breaks when
     /// `power >= material.strength`. Pieces that lose their support become dynamic bodies.
     pub fn carve_sphere(&mut self, center: Vec3, radius: f32, power: f32) -> CarveResult {
+        self.carve_sphere_where(center, radius, power, |_| true)
+    }
+
+    /// `carve_sphere` limited to the bodies `which` accepts.
+    pub fn carve_sphere_where(&mut self, center: Vec3, radius: f32, power: f32, which: impl Fn(BodyId) -> bool) -> CarveResult {
         let mut result = CarveResult::default();
         let vs = self.voxel_size;
-        let ids: Vec<BodyId> = self.bodies.iter().filter(|(_, b)| b.phys.is_some()).map(|(&id, _)| id).collect();
+        let ids: Vec<BodyId> = self.bodies.iter().filter(|(&id, b)| b.phys.is_some() && which(id)).map(|(&id, _)| id).collect();
         for id in ids {
             let removed = {
                 let palette = &self.palette;
@@ -558,7 +588,9 @@ impl World {
                 continue;
             }
             result.removed += removed.len();
+            let t0 = std::time::Instant::now();
             self.after_edit(id, &removed, &mut result.new_bodies);
+            trace_ms(&format!("after_edit body {id} ({} voxels removed)", removed.len()), t0);
         }
         if result.removed > 0 {
             self.post(crate::events::Event::Carved { at: center, removed: result.removed });
@@ -595,8 +627,10 @@ impl World {
             // Static bodies can be huge: only search around the hole for pieces that are no
             // longer held: by the bottom layer, or in structural mode by other static bodies.
             let foundation = self.is_foundation(&body);
+            let t0 = std::time::Instant::now();
             let held = self.holds(id, &body);
             let mut loose = body.volume.loose_pieces_with(removed, 150_000, |p| held(p), |_| false);
+            trace_ms(&format!("loose pieces of {} {}", body.name, body.volume.size()), t0);
             let left = body.voxels.saturating_sub(removed.len());
             if foundation && !loose.is_empty() && loose.iter().map(|p| p.voxels.len()).sum::<usize>() >= left {
                 // Nothing reaches the bottom any more (or never did): the biggest piece stays.
@@ -618,6 +652,7 @@ impl World {
             // A structure cut in two keeps both halves, but as separate bodies: whether each
             // half is still held up is then decided between bodies (`settle`), so two pieces
             // cannot hold each other up in mid-air.
+            let t0 = std::time::Instant::now();
             if !foundation {
                 let cells = body.volume.size();
                 if (cells.x * cells.y * cells.z) < 3_000_000 {
@@ -632,8 +667,11 @@ impl World {
                     }
                 }
             }
+            trace_ms(&format!("split components of {} {}", body.name, body.volume.size()), t0);
             // Pieces still attached, but only by a thin neck: heavy ones snap or bend.
+            let t0 = std::time::Instant::now();
             let necks = self.weak_necks(id, &body, removed);
+            trace_ms(&format!("necks of {} {}", body.name, body.volume.size()), t0);
             for neck in necks {
                 match self.neck_verdict(&body, &neck) {
                     NeckVerdict::Holds => {}
@@ -703,6 +741,9 @@ impl World {
                 self.unsettled.push(id);
             }
             self.bodies.insert(id, body);
+            if dynamic {
+                self.shrink_to_fit(id);
+            }
         }
 
         for (piece, min) in pieces {
@@ -893,7 +934,7 @@ impl World {
 
     /// Advances physics by `dt` seconds and syncs body transforms.
     pub fn step(&mut self, dt: f32) {
-        let trace = std::env::var_os("MOLOZ_SLOW").is_some();
+        let trace = tracing();
         let mut marks: Vec<(&str, std::time::Instant)> = vec![("start", std::time::Instant::now())];
         let mut mark = |name: &'static str| {
             if trace {
@@ -957,7 +998,7 @@ impl World {
         self.flashes.retain(|f| f.1 > 0.0);
         self.limit_debris();
         mark("debris");
-        if trace && marks.last().is_some_and(|m| m.1.duration_since(marks[0].1).as_secs_f32() > 0.008) {
+        if trace && marks.last().is_some_and(|m| m.1.duration_since(marks[0].1).as_secs_f32() * 1000.0 > slow_ms()) {
             let parts: Vec<String> = marks.windows(2).map(|w| format!("{} {:.1}", w[1].0, w[1].1.duration_since(w[0].1).as_secs_f32() * 1000.0)).collect();
             eprintln!("step {}: {} (ms)", self.steps, parts.join(", "));
         }
@@ -984,6 +1025,43 @@ impl World {
         std::mem::take(&mut self.shakes)
     }
 
+    /// Makes occupancy cells (shadows, AO, fog, paths, particle collisions) `cell` metres
+    /// instead of one voxel. Twice the voxel size needs an eighth of the memory: use it for
+    /// big worlds or fine voxels. Shadows get a little coarser. Call before the first frame
+    /// (in `Game::init`), after `World::new`.
+    pub fn set_occupancy_cell(&mut self, cell: f32) {
+        let old = &self.occupancy;
+        let extent = old.dims().as_vec3() * old.voxel_size;
+        let dims = (extent / cell).ceil().as_uvec3();
+        self.occupancy = Occupancy::new(old.origin, cell, dims);
+        let boxes: Vec<(Vec3, Vec3)> = self.bodies.values().filter(|b| !b.dynamic).map(|b| self.world_box(b)).collect();
+        self.static_dirty.extend(boxes);
+        for b in self.bodies.values_mut() {
+            b.last_stamp = None;
+            b.stamp_pose = None;
+            b.moved = true;
+        }
+    }
+
+    /// One line of internal sizes, to spot anything that grows without bound in a long
+    /// session (printed by `MOLOZ_TIMELINE`).
+    pub fn diagnostics(&self) -> String {
+        let (rb, col, joints, active) = self.physics.counts();
+        let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok())).map_or(0, |pages| pages * 4096 / 1_048_576);
+        format!(
+            "rss {rss} MB | rapier bodies {rb}, colliders {col}, joints {joints}, active {active} | hinges {}, our joints {}, face cache {}, events {}, unsettled {}, static dirty {}, flashes {}, lights {}, emitters {}",
+            self.hinges.len(),
+            self.joints.len(),
+            self.face_cache.len(),
+            self.events.len(),
+            self.unsettled.len(),
+            self.static_dirty.len(),
+            self.flashes.len(),
+            self.lights.len(),
+            self.particles.emitters.len()
+        )
+    }
+
     /// Depth below the water surface at `p` (0 when not under water).
     pub fn water_depth(&self, p: Vec3) -> f32 {
         self.water.as_ref().filter(|w| p.y < w.level && w.covers(p.x, p.z)).map_or(0.0, |w| w.level - p.y)
@@ -995,9 +1073,12 @@ impl World {
         let vs = self.voxel_size;
         let mut dirty: Vec<CellBox> = Vec::new();
 
+        let t0 = std::time::Instant::now();
         // 1. Rebuild the static layer where static bodies changed.
-        for (lo, hi) in std::mem::take(&mut self.static_dirty) {
-            let Some(cells) = self.occupancy.world_cells(lo, hi) else { continue };
+        let changed: Vec<CellBox> = std::mem::take(&mut self.static_dirty).into_iter().filter_map(|(lo, hi)| self.occupancy.world_cells(lo, hi)).collect();
+        let changed = merge_boxes(changed);
+        let static_cells: i64 = changed.iter().map(|b| volume_of(*b)).sum();
+        for cells in changed {
             self.occupancy.clear_static(cells);
             for body in self.bodies.values().filter(|b| !b.dynamic) {
                 if let Some(bc) = self.occupancy.body_cells(&body.volume, body.pos, body.rot, vs) {
@@ -1012,20 +1093,28 @@ impl World {
         // 2. Collect where dynamic bodies were and where they are now.
         dirty.append(&mut self.ghost_stamps);
         for body in self.bodies.values_mut().filter(|b| b.dynamic && b.shadow && b.moved) {
+            body.moved = false;
+            // Ignore jitter and creeping (a sagging bent beam, a body settling): restamp only
+            // once some part has moved by a third of a voxel since the last stamp.
+            if let (Some((p, r, rev)), Some(_)) = (body.stamp_pose, body.last_stamp) {
+                let reach = body.volume.size().as_vec3().length() * vs;
+                if rev == body.revision && p.distance(body.pos) + r.angle_between(body.rot) * reach < vs * 0.33 {
+                    continue;
+                }
+            }
             dirty.extend(body.last_stamp);
             body.last_stamp = self.occupancy.body_cells(&body.volume, body.pos, body.rot, vs);
+            body.stamp_pose = Some((body.pos, body.rot, body.revision));
             dirty.extend(body.last_stamp);
-            body.moved = false;
         }
         if dirty.is_empty() {
             return;
         }
-        // Many small boxes cost more to track than one big one.
-        if dirty.len() > 48 {
-            let all = dirty.iter().fold(dirty[0], |a, b| (a.0.min(b.0), a.1.max(b.1)));
-            dirty = vec![all];
-        }
+        // Merge boxes only where that saves work (they overlap or nearly touch). Merging
+        // everything into one box once cost hundreds of ms when debris was spread out.
+        let dirty = merge_boxes(dirty);
 
+        let t1 = std::time::Instant::now();
         // 3. Reset those regions to static-only, then stamp dynamic bodies back in.
         for &cells in &dirty {
             self.occupancy.restore_static(cells);
@@ -1034,12 +1123,26 @@ impl World {
             let Some(bc) = body.last_stamp else { continue };
             for &cells in &dirty {
                 if let Some(clip) = intersect(bc, cells) {
-                    self.occupancy.stamp_dynamic(&body.volume, body.pos, body.rot, vs, clip);
+                    let (pos, rot) = body.stamp_pose.map_or((body.pos, body.rot), |(p, r, _)| (p, r));
+                    self.occupancy.stamp_dynamic(&body.volume, body.voxels, pos, rot, vs, clip);
                 }
             }
         }
+        let t2 = std::time::Instant::now();
+        let (boxes, cells): (usize, i64) = (dirty.len(), dirty.iter().map(|b| volume_of(*b)).sum());
         for cells in dirty {
             self.occupancy.finish(cells);
+        }
+        if tracing() && t0.elapsed().as_secs_f32() * 1000.0 > slow_ms() {
+            for b in self.bodies.values().filter(|b| b.dynamic && b.last_stamp.is_some_and(|c| volume_of(c) > 500_000)) {
+                eprintln!("  big stamp: {} size {} voxels {} pos {:.1?} box {}", b.name, b.volume.size(), b.voxels, b.pos, volume_of(b.last_stamp.unwrap()));
+            }
+            eprintln!(
+                "occupancy: static {:.1} ms ({static_cells} cells), dynamic {:.1} ms, mips {:.1} ms; {boxes} boxes, {cells} cells",
+                (t1 - t0).as_secs_f32() * 1000.0,
+                (t2 - t1).as_secs_f32() * 1000.0,
+                t2.elapsed().as_secs_f32() * 1000.0
+            );
         }
     }
 }
@@ -1051,6 +1154,37 @@ pub(crate) fn noise(p: IVec3) -> f32 {
     h = h.wrapping_mul(0x2c1b_3c6d);
     h ^= h >> 12;
     (h & 0xffffff) as f32 / 0x1000000 as f32
+}
+
+fn volume_of(b: CellBox) -> i64 {
+    let d = (b.1 - b.0 + 1).max(IVec3::ZERO).as_i64vec3();
+    d.x * d.y * d.z
+}
+
+/// Greedily merges pairs of boxes whose union is barely bigger than the two apart.
+fn merge_boxes(mut boxes: Vec<CellBox>) -> Vec<CellBox> {
+    let mut merged = true;
+    while merged {
+        merged = false;
+        let mut i = 0;
+        while i < boxes.len() {
+            let mut j = i + 1;
+            while j < boxes.len() {
+                let (a, b) = (boxes[i], boxes[j]);
+                let u = (a.0.min(b.0), a.1.max(b.1));
+                if volume_of(u) <= (volume_of(a) + volume_of(b)) * 5 / 4 + 512 {
+                    boxes[i] = u;
+                    boxes.swap_remove(j);
+                    merged = true;
+                    j = i + 1;
+                } else {
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+    }
+    boxes
 }
 
 fn intersect(a: CellBox, b: CellBox) -> Option<CellBox> {

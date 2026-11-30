@@ -1,9 +1,10 @@
 //! The renderer. Per frame, in order (shader file in brackets):
 //!
-//! 1. **Bricks** (`bricks.wgsl`, compute): for bodies whose voxels changed, mark which
-//!    8×8×8 bricks hold anything, so rays skip empty ones.
-//! 2. **G-buffer** (`gbuffer.wgsl`): each body's bounding box is rasterised and its voxels
-//!    ray-marched. Writes colour + material id, normal, distance, depth.
+//! 1. **Upload**: changed bricks of bodies go into the shared brick pool (`brickpool.rs`):
+//!    only non-empty 8×8×8 bricks are stored, each body keeps a table of where they are.
+//! 2. **G-buffer** (`gbuffer.wgsl`): each visible body's bounding box is rasterised (bodies
+//!    outside the view are skipped) and its bricks ray-marched. Writes colour + material
+//!    id, normal, distance, depth.
 //! 3. **Lighting** (`lighting.wgsl`): PBR shading. Sun shadows and AO traced through the
 //!    world occupancy grid, point/spot lights, caustics under water.
 //! 4. **Reflect** (`reflect.wgsl` + `ssr.wgsl`): reflections on shiny surfaces.
@@ -23,6 +24,7 @@ use crate::light::MAX_LIGHTS;
 use crate::material::hex_to_linear;
 use crate::occupancy::LEVELS;
 use crate::ui::{Ui, UiVertex, ATLAS_SIZE};
+use crate::brickpool::{BodyBricks, BrickPool};
 use crate::world::{BodyId, World};
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Mat4, UVec3, Vec2, Vec3};
@@ -41,7 +43,7 @@ const RIPPLE_SIZE: u32 = 256;
 const PUFF_SIZE: u32 = 256;
 
 /// Names of the GPU timer scopes, in the order passes run.
-pub const PASSES: &[&str] = &["bricks", "gbuffer", "lighting", "reflect", "water", "fog", "composite", "particles", "taa", "bloom", "post", "ui"];
+pub const PASSES: &[&str] = &["gbuffer", "lighting", "reflect", "water", "fog", "composite", "particles", "taa", "bloom", "post", "ui"];
 
 /// Must match `Globals` in shaders/common.wgsl.
 #[repr(C)]
@@ -107,18 +109,20 @@ struct BodyUniform {
     size: [f32; 4],
     flags: [f32; 4],
     prev_model: [[f32; 4]; 4],
+    /// x = offset of the body's brick table, yzw = table size in bricks.
+    table: [u32; 4],
 }
 
 struct GpuBody {
-    voxels: wgpu::Texture,
     uniform: wgpu::Buffer,
-    first_brick: wgpu::Buffer,
     bind: wgpu::BindGroup,
-    brick_bind: wgpu::BindGroup,
-    bricks_dims: UVec3,
+    size: UVec3,
+    bricks: BodyBricks,
     revision: u32,
     /// Model matrix used last frame, for motion vectors.
     prev_model: Option<Mat4>,
+    /// World-space box, for culling.
+    bounds: (Vec3, Vec3),
 }
 
 /// Everything whose size follows the screen.
@@ -169,7 +173,6 @@ struct Layouts {
 }
 
 struct Pipelines {
-    bricks: wgpu::ComputePipeline,
     gbuffer: wgpu::RenderPipeline,
     lighting: wgpu::RenderPipeline,
     reflect: wgpu::RenderPipeline,
@@ -207,7 +210,7 @@ pub struct Renderer {
     repeat: wgpu::Sampler,
     cube: wgpu::Buffer,
     body_layout: wgpu::BindGroupLayout,
-    brick_layout: wgpu::BindGroupLayout,
+    pool: BrickPool,
     layouts: Layouts,
     pipes: Pipelines,
     ripple: wgpu::TextureView,
@@ -231,6 +234,8 @@ pub struct Renderer {
     timer: Option<GpuTimer>,
     /// CPU milliseconds spent in `render`, smoothed: occupancy, bodies, particles, encoding.
     pub cpu_ms: [f32; 4],
+    /// Last frame's CPU ms: occupancy, bodies, particles, encode+submit, waiting in `finish`.
+    pub cpu_last: [f32; 5],
 }
 
 fn tex_entry(binding: u32, ty: wgpu::TextureSampleType, dim: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
@@ -453,7 +458,6 @@ fn level_size(size: (u32, u32), level: usize) -> (u32, u32) {
 impl Renderer {
     /// `output_format` is the format of the views later passed to [`Renderer::render`].
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, output_format: wgpu::TextureFormat, size: (u32, u32), world: &World, ui: &Ui) -> Self {
-        use wgpu::TextureSampleType as S;
         use wgpu::TextureViewDimension as D;
         let common = include_str!("shaders/common.wgsl");
         let ssr = include_str!("shaders/ssr.wgsl");
@@ -477,7 +481,6 @@ impl Renderer {
         let exposure_sh = shader("exposure", &[common, include_str!("shaders/exposure.wgsl")]);
         let post_sh = shader("post", &[common, include_str!("shaders/post.wgsl")]);
         let ui_sh = shader("ui", &[common, include_str!("shaders/ui.wgsl")]);
-        let bricks_sh = shader("bricks", &[include_str!("shaders/bricks.wgsl")]);
 
         let layout = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
@@ -510,26 +513,8 @@ impl Renderer {
             exposure: layout("exposure", &[tex2d(0, FL), tex2d(1, NF)]),
             post: layout("post", &[tex2d(0, FL), tex2d(1, FL), tex2d(2, FL), tex2d(3, FL), tex2d(4, NF)]),
         };
-        let body_layout = layout("body", &[uniform_entry(0, vf), tex_entry(1, S::Uint, D::D3), tex_entry(2, S::Uint, D::D3)]);
-        let cs = wgpu::ShaderStages::COMPUTE;
-        let brick_layout = layout(
-            "bricks",
-            &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: cs,
-                    ty: wgpu::BindingType::Texture { sample_type: S::Uint, view_dimension: D::D3, multisampled: false },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: cs,
-                    ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::R32Uint, view_dimension: D::D3 },
-                    count: None,
-                },
-                uniform_entry(2, cs),
-            ],
-        );
+        let body_layout = layout("body", &[uniform_entry(0, vf)]);
+        let pool = BrickPool::new(&device, BrickPool::layout(&device));
         let ui_layout = layout("ui", &[tex2d(0, FL), sampler_entry(1)]);
 
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -655,17 +640,9 @@ impl Renderer {
             Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(write), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() })
         };
         let pipes = Pipelines {
-            bricks: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("bricks"),
-                layout: Some(&pipeline_layout("bricks", &[&brick_layout])),
-                module: &bricks_sh,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            }),
             gbuffer: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("gbuffer"),
-                layout: Some(&pipeline_layout("gbuffer", &[&layouts.frame, &body_layout])),
+                layout: Some(&pipeline_layout("gbuffer", &[&layouts.frame, &body_layout, &BrickPool::layout(&device)])),
                 vertex: wgpu::VertexState {
                     module: &gbuffer_sh,
                     entry_point: Some("vs"),
@@ -818,7 +795,7 @@ impl Renderer {
             repeat,
             cube,
             body_layout,
-            brick_layout,
+            pool,
             layouts,
             pipes,
             ripple,
@@ -840,6 +817,7 @@ impl Renderer {
             taa_was_on: true,
             timer,
             cpu_ms: [0.0; 4],
+            cpu_last: [0.0; 5],
         }
     }
 
@@ -943,6 +921,11 @@ impl Renderer {
     }
 
     /// GPU milliseconds for the whole frame, first pass to last (0 if unknown).
+    /// Bodies with GPU resources.
+    pub fn body_count(&self) -> usize {
+        self.bodies.len()
+    }
+
     pub fn gpu_frame_ms(&self) -> f32 {
         self.timer.as_ref().map_or(0.0, |t| t.frame_ms)
     }
@@ -1004,102 +987,83 @@ impl Renderer {
         }
     }
 
-    /// Uploads changed voxels. Returns, per body, the range of bricks to recompute.
-    fn sync_bodies(&mut self, world: &mut World) -> Vec<(BodyId, IVec3, IVec3)> {
-        self.bodies.retain(|id, _| world.body(*id).is_some_and(|b| b.visible));
+    /// Uploads changed bricks of every visible body and its transform.
+    fn sync_bodies(&mut self, world: &mut World) {
+        let gone: Vec<BodyId> = self.bodies.keys().copied().filter(|id| !world.body(*id).is_some_and(|b| b.visible)).collect();
+        for id in gone {
+            if let Some(g) = self.bodies.remove(&id) {
+                self.pool.remove_body(g.bricks);
+            }
+        }
         let vs = world.voxel_size();
-        let mut brick_work: Vec<(BodyId, IVec3, IVec3)> = Vec::new();
         let ids: Vec<BodyId> = world.bodies().filter(|(_, b)| b.visible).map(|(id, _)| id).collect();
         for id in ids {
             let body = world.body_mut_internal(id);
             let size = body.volume.size();
-            // A body that grew (dented metal) needs new GPU textures.
-            if self.bodies.get(&id).is_some_and(|g| g.voxels.size().width != size.x || g.voxels.size().height != size.y || g.voxels.size().depth_or_array_layers != size.z) {
-                self.bodies.remove(&id);
+            // A body that grew or was cropped needs a new table.
+            if self.bodies.get(&id).is_some_and(|g| g.size != size) {
+                if let Some(g) = self.bodies.remove(&id) {
+                    self.pool.remove_body(g.bricks);
+                }
             }
             let mut fresh = false;
-            let gpu = self.bodies.entry(id).or_insert_with(|| {
+            if !self.bodies.contains_key(&id) {
                 fresh = true;
-                let voxels = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("body voxels"),
-                    size: wgpu::Extent3d { width: size.x, height: size.y, depth_or_array_layers: size.z },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D3,
-                    format: wgpu::TextureFormat::R8Uint,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                let bricks_dims = (size + 7) / 8;
-                let bricks = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("body bricks"),
-                    size: wgpu::Extent3d { width: bricks_dims.x, height: bricks_dims.y, depth_or_array_layers: bricks_dims.z },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D3,
-                    format: wgpu::TextureFormat::R32Uint,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-                    view_formats: &[],
-                });
                 let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("body"),
                     size: std::mem::size_of::<BodyUniform>() as u64,
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
-                let first_brick = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("first brick"),
-                    size: 16,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                let (vview, bview) = (voxels.create_view(&Default::default()), bricks.create_view(&Default::default()));
                 let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("body"),
                     layout: &self.body_layout,
-                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }, bind_tex(1, &vview), bind_tex(2, &bview)],
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
                 });
-                let brick_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("bricks"),
-                    layout: &self.brick_layout,
-                    entries: &[bind_tex(0, &vview), bind_tex(1, &bview), wgpu::BindGroupEntry { binding: 2, resource: first_brick.as_entire_binding() }],
-                });
-                GpuBody { voxels, uniform, first_brick, bind, brick_bind, bricks_dims, revision: u32::MAX, prev_model: None }
-            });
+                let bricks = self.pool.add_body(&self.device, &self.queue, size);
+                self.bodies.insert(id, GpuBody { uniform, bind, size, bricks, revision: u32::MAX, prev_model: None, bounds: (Vec3::ZERO, Vec3::ZERO) });
+            }
+            let gpu = self.bodies.get_mut(&id).expect("inserted above");
 
             let dirty = std::mem::take(&mut body.dirty);
             let full = (IVec3::ZERO, size.as_ivec3() - 1);
             let boxes: Vec<(IVec3, IVec3)> = if fresh || (gpu.revision != body.revision && dirty.is_empty()) { vec![full] } else { dirty };
             gpu.revision = body.revision;
-            let mut changed: Option<(IVec3, IVec3)> = None;
             for (lo, hi) in boxes {
                 let (lo, hi) = (lo.max(IVec3::ZERO), hi.min(full.1));
                 if lo.cmpgt(hi).any() {
                     continue;
                 }
-                upload_region(&self.queue, &gpu.voxels, &body.volume, lo, hi);
-                changed = Some(changed.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
-            }
-            if let Some((lo, hi)) = changed {
-                brick_work.push((id, lo >> 3, hi >> 3));
+                self.pool.upload(&self.device, &self.queue, &mut gpu.bricks, &body.volume, lo, hi);
             }
 
             let model = Mat4::from_scale_rotation_translation(Vec3::splat(vs * body.scale), body.rot, body.pos);
+            let ext = size.as_vec3() * vs * body.scale;
+            let (mut blo, mut bhi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for k in 0..8 {
+                let c = Vec3::new((k & 1) as f32, ((k >> 1) & 1) as f32, ((k >> 2) & 1) as f32) * ext;
+                let w = body.pos + body.rot * c;
+                blo = blo.min(w);
+                bhi = bhi.max(w);
+            }
+            gpu.bounds = (blo, bhi);
+            let d = gpu.bricks.dims;
             let u = BodyUniform {
                 model: model.to_cols_array_2d(),
                 inv_model: model.inverse().to_cols_array_2d(),
                 size: [size.x as f32, size.y as f32, size.z as f32, id as f32 * 0.6180339],
                 flags: [(body.dynamic || body.rot.angle_between(glam::Quat::IDENTITY) > 1e-4) as u32 as f32, 0.0, 0.0, 0.0],
                 prev_model: gpu.prev_model.unwrap_or(model).to_cols_array_2d(),
+                table: [gpu.bricks.table, d.x, d.y, d.z],
             };
             gpu.prev_model = Some(model);
             self.queue.write_buffer(&gpu.uniform, 0, bytemuck::bytes_of(&u));
         }
-        for (id, lo, _) in &brick_work {
-            let gpu = &self.bodies[id];
-            self.queue.write_buffer(&gpu.first_brick, 0, bytemuck::cast_slice(&[lo.x, lo.y, lo.z, 0]));
-        }
-        brick_work
+    }
+
+    /// GPU memory for voxels: (bytes reserved by the brick pool, bytes in use, table bytes).
+    pub fn voxel_memory(&self) -> (u64, u64, u64) {
+        self.pool.memory()
     }
 
     fn upload_lights(&mut self, world: &World) -> u32 {
@@ -1190,7 +1154,7 @@ impl Renderer {
             cam_pos: camera.pos.extend(time).to_array(),
             screen: [w, h, 1.0 / w, 1.0 / h],
             frame: [jitter.x, jitter.y, self.frame as f32, dt],
-            misc: [if !taa || self.reset_history { 1.0 } else { 0.08 }, light_count as f32, self.reset_history as u32 as f32, 0.0],
+            misc: [if !taa || self.reset_history { 1.0 } else { 0.08 }, light_count as f32, self.reset_history as u32 as f32, world.voxel_size()],
             to_sun: to_sun.extend(env.sun_softness.max(0.0)).to_array(),
             sun_color: [sun[0], sun[1], sun[2], env.shadow_samples.clamp(1, 16) as f32],
             sky_zenith: rgb(&env.sky_zenith, env.ambient_intensity),
@@ -1236,9 +1200,11 @@ impl Renderer {
         let fog_on = world.env.volumetric > 0.0 || under;
 
         let clock = std::time::Instant::now();
-        let lap = |slot: usize, cpu: &mut [f32; 4], since: &mut std::time::Instant| {
+        let mut last = [0.0f32; 5];
+        let mut lap = |slot: usize, cpu: &mut [f32; 4], since: &mut std::time::Instant| {
             let ms = since.elapsed().as_secs_f32() * 1000.0;
             cpu[slot] = cpu[slot] * 0.9 + ms * 0.1;
+            last[slot] = ms;
             *since = std::time::Instant::now();
         };
         let mut since = clock;
@@ -1246,7 +1212,7 @@ impl Renderer {
         self.upload_palette(world);
         self.upload_occupancy(world);
         lap(0, &mut cpu, &mut since);
-        let brick_work = self.sync_bodies(world);
+        self.sync_bodies(world);
         let light_count = self.upload_lights(world);
         lap(1, &mut cpu, &mut since);
         let particle_count = self.upload_particles(world, camera);
@@ -1273,24 +1239,6 @@ impl Renderer {
             fullscreen_pass(enc, label, pipe, frame_bind, bind, view, load, tw);
         };
 
-        // 1. Bricks.
-        if !brick_work.is_empty() {
-            let cw = ts("bricks", true, true).map(|w| wgpu::ComputePassTimestampWrites {
-                query_set: w.query_set,
-                beginning_of_pass_write_index: w.beginning_of_pass_write_index,
-                end_of_pass_write_index: w.end_of_pass_write_index,
-            });
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("bricks"), timestamp_writes: cw });
-            pass.set_pipeline(&self.pipes.bricks);
-            for (id, lo, hi) in &brick_work {
-                let gpu = &self.bodies[id];
-                let hi = hi.min(gpu.bricks_dims.as_ivec3() - 1);
-                let n = (hi - *lo + 1).max(IVec3::ONE).as_uvec3();
-                pass.set_bind_group(0, &gpu.brick_bind, &[]);
-                pass.dispatch_workgroups(n.x.div_ceil(4), n.y.div_ceil(4), n.z.div_ceil(4));
-            }
-        }
-
         // 2. G-buffer.
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1311,8 +1259,13 @@ impl Renderer {
             });
             pass.set_pipeline(&self.pipes.gbuffer);
             pass.set_bind_group(0, frame_bind, &[]);
+            pass.set_bind_group(2, &self.pool.bind, &[]);
             pass.set_vertex_buffer(0, self.cube.slice(..));
+            let planes = frustum_planes(view_proj);
             for gpu in self.bodies.values() {
+                if !in_frustum(&planes, gpu.bounds) {
+                    continue;
+                }
                 pass.set_bind_group(1, &gpu.bind, &[]);
                 pass.draw(0..36, 0..1);
             }
@@ -1428,6 +1381,7 @@ impl Renderer {
         }
         lap(3, &mut cpu, &mut since);
         self.cpu_ms = cpu;
+        self.cpu_last = last;
         self.prev_view_proj = view_proj;
         self.last_time = time;
         self.reset_history = false;
@@ -1487,7 +1441,9 @@ impl Renderer {
 
     /// Waits for the GPU to finish and collects pass timings (for benchmarks).
     pub fn finish(&mut self) {
+        let t = std::time::Instant::now();
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        self.cpu_last[4] = t.elapsed().as_secs_f32() * 1000.0;
         if let Some(t) = &mut self.timer {
             t.collect();
         }
@@ -1529,28 +1485,19 @@ fn fullscreen_pass(
 }
 
 /// Copies one box of a body's voxels into its 3D texture.
-fn upload_region(queue: &wgpu::Queue, tex: &wgpu::Texture, volume: &crate::volume::Volume, lo: IVec3, hi: IVec3) {
-    let size = volume.size();
-    let ext = (hi - lo + 1).as_uvec3();
-    let data = volume.data();
-    let bytes: std::borrow::Cow<[u8]> = if ext == size {
-        std::borrow::Cow::Borrowed(data)
-    } else {
-        let mut out = Vec::with_capacity((ext.x * ext.y * ext.z) as usize);
-        for z in lo.z..=hi.z {
-            for y in lo.y..=hi.y {
-                let start = (lo.x as u32 + size.x * (y as u32 + size.y * z as u32)) as usize;
-                out.extend_from_slice(&data[start..start + ext.x as usize]);
-            }
-        }
-        std::borrow::Cow::Owned(out)
-    };
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d { x: lo.x as u32, y: lo.y as u32, z: lo.z as u32 }, aspect: wgpu::TextureAspect::All },
-        &bytes,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ext.x), rows_per_image: Some(ext.y) },
-        wgpu::Extent3d { width: ext.x, height: ext.y, depth_or_array_layers: ext.z },
-    );
+/// The six planes (a, b, c, d with a·x + b·y + c·z + d >= 0 inside) of a view frustum.
+fn frustum_planes(m: Mat4) -> [glam::Vec4; 6] {
+    let (r0, r1, r2, r3) = (m.row(0), m.row(1), m.row(2), m.row(3));
+    [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
+}
+
+/// False only when the box is certainly outside the frustum.
+fn in_frustum(planes: &[glam::Vec4; 6], (lo, hi): (Vec3, Vec3)) -> bool {
+    planes.iter().all(|p| {
+        // The box corner furthest along the plane normal.
+        let c = Vec3::new(if p.x >= 0.0 { hi.x } else { lo.x }, if p.y >= 0.0 { hi.y } else { lo.y }, if p.z >= 0.0 { hi.z } else { lo.z });
+        p.truncate().dot(c) + p.w >= 0.0
+    })
 }
 
 /// Opens the GPU. Pass the window surface when there is one so a compatible adapter is picked.

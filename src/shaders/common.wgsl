@@ -7,13 +7,13 @@ struct Globals {
     cam_pos: vec4f,          // xyz, w = time in seconds
     screen: vec4f,           // width, height, 1/width, 1/height
     frame: vec4f,            // jitter x, jitter y (pixels), frame index, seconds since last frame
-    misc: vec4f,             // TAA blend (1 = no history), light count, 1 = reset exposure, unused
+    misc: vec4f,             // TAA blend (1 = no history), light count, 1 = reset exposure, voxel size
     to_sun: vec4f,           // xyz = unit vector towards the sun, w = sun angular radius
     sun_color: vec4f,        // rgb * intensity, w = shadow sample count
     sky_zenith: vec4f,       // rgb, w = ambient intensity
     sky_horizon: vec4f,      // rgb, w = haze density
     ground: vec4f,           // rgb, w = ao strength
-    occ_origin: vec4f,       // xyz = world position of the occupancy grid corner, w = voxel size
+    occ_origin: vec4f,       // xyz = world position of the occupancy grid corner, w = cell size
     occ_dims: vec4f,         // xyz = grid size in voxels, w = number of mip levels
     fog: vec4f,              // volumetric density, height, anisotropy, noise
     fog_color: vec4f,        // rgb, w = 1 when the volumetric pass ran this frame

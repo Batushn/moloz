@@ -4,7 +4,9 @@
 //! shadows and samples its mips for ambient occlusion, so lighting never needs to know
 //! about individual bodies. (Teardown calls this the shadow volume.)
 //!
-//! Level 0 has one cell per voxel (255 = solid). Each higher level halves the resolution
+//! Level 0 has one cell per voxel by default (255 = solid); `World::set_occupancy_cell`
+//! makes cells bigger than voxels (a cell is solid when any voxel in it is), which cuts
+//! memory by the cube of the ratio for big worlds and fine voxels. Each higher level halves the resolution
 //! and stores the rounded-up average of its 8 children, so a cell is non-zero exactly
 //! when anything inside it is solid. That lets rays skip empty space in big steps.
 
@@ -18,6 +20,7 @@ pub type CellBox = (IVec3, IVec3);
 
 pub struct Occupancy {
     pub origin: Vec3,
+    /// Edge length of one cell in metres (the voxel size unless set otherwise).
     pub voxel_size: f32,
     dims: UVec3,
     levels: Vec<Vec<u8>>,
@@ -105,7 +108,11 @@ impl Occupancy {
     /// Stamps a body into the static layer, touching only `clip`.
     pub fn stamp_static(&mut self, volume: &Volume, pos: Vec3, rot: Quat, body_voxel: f32, clip: CellBox) {
         let (origin, vs, dims) = (self.origin, self.voxel_size, self.dims);
-        stamp(&mut self.stat, dims, origin, vs, volume, pos, rot, body_voxel, clip);
+        if (body_voxel - vs).abs() < 1e-6 {
+            stamp(&mut self.stat, dims, origin, vs, volume, pos, rot, body_voxel, clip);
+        } else {
+            splat(&mut self.stat, dims, origin, vs, volume, pos, rot, body_voxel, clip);
+        }
     }
 
     /// Resets `cells` of the combined grid back to the static layer.
@@ -120,10 +127,18 @@ impl Occupancy {
         }
     }
 
-    /// Stamps a dynamic body into the combined grid.
-    pub fn stamp_dynamic(&mut self, volume: &Volume, pos: Vec3, rot: Quat, body_voxel: f32, clip: CellBox) {
+    /// Stamps a dynamic body into the combined grid. `voxels` is its solid voxel count: when
+    /// that is much smaller than the box it covers (thin, hollow or tilted bodies), its voxels
+    /// are splatted instead of sampling every cell of the box.
+    pub fn stamp_dynamic(&mut self, volume: &Volume, voxels: usize, pos: Vec3, rot: Quat, body_voxel: f32, clip: CellBox) {
         let (origin, vs, dims) = (self.origin, self.voxel_size, self.dims);
-        stamp(&mut self.levels[0], dims, origin, vs, volume, pos, rot, body_voxel, clip);
+        let d = (clip.1 - clip.0 + 1).as_i64vec3();
+        let cells = (d.x * d.y * d.z) as usize;
+        if voxels * 3 < cells || (body_voxel - vs).abs() > 1e-6 {
+            splat(&mut self.levels[0], dims, origin, vs, volume, pos, rot, body_voxel, clip);
+        } else {
+            stamp(&mut self.levels[0], dims, origin, vs, volume, pos, rot, body_voxel, clip);
+        }
     }
 
     /// Recomputes the coarse levels over `cells` and queues the region for GPU upload.
@@ -184,6 +199,57 @@ fn fill(grid: &mut [u8], dims: UVec3, cells: CellBox, value: u8) {
         for y in lo.y..=hi.y {
             let i = idx(dims, IVec3::new(lo.x, y, z));
             grid[i..i + row].fill(value);
+        }
+    }
+}
+
+/// Marks the cells under each solid voxel of a body (cells may be bigger than voxels). A
+/// tilted voxel marks the cells around its centre within a third of a voxel, so no gaps
+/// open between neighbouring voxels. Unrotated bodies only visit the voxels under `clip`.
+#[allow(clippy::too_many_arguments)]
+fn splat(grid: &mut [u8], dims: UVec3, origin: Vec3, cell: f32, volume: &Volume, pos: Vec3, rot: Quat, body_voxel: f32, clip: CellBox) {
+    let (lo, hi) = clip;
+    let aligned = rot.angle_between(Quat::IDENTITY) < 1e-4;
+    let k = body_voxel / cell;
+    let base = (pos - origin) / cell;
+    let (dx, dy, dz) = (rot * Vec3::X * k, rot * Vec3::Y * k, rot * Vec3::Z * k);
+    let size = volume.size().as_ivec3();
+    let data = volume.data();
+    // Voxels that can land in `clip` (exact for unrotated bodies, all of them otherwise).
+    let (vlo, vhi) = if aligned {
+        let a = ((lo.as_vec3() - base) / k).floor().as_ivec3() - 1;
+        let b = (((hi + 1).as_vec3() - base) / k).ceil().as_ivec3() + 1;
+        (a.max(IVec3::ZERO), b.min(size - 1))
+    } else {
+        (IVec3::ZERO, size - 1)
+    };
+    if vlo.cmpgt(vhi).any() {
+        return;
+    }
+    let r = 0.35 * k;
+    let mut mark = |c: IVec3| {
+        if c.cmpge(lo).all() && c.cmple(hi).all() {
+            grid[idx(dims, c)] = 255;
+        }
+    };
+    for z in vlo.z..=vhi.z {
+        for y in vlo.y..=vhi.y {
+            let row = base + dy * (y as f32 + 0.5) + dz * (z as f32 + 0.5);
+            let i0 = (size.x * (y + size.y * z)) as usize;
+            for x in vlo.x..=vhi.x {
+                if data[i0 + x as usize] == 0 {
+                    continue;
+                }
+                let c = row + dx * (x as f32 + 0.5);
+                if aligned {
+                    mark(c.floor().as_ivec3());
+                } else {
+                    let (a, b) = ((c - r).floor().as_ivec3(), (c + r).floor().as_ivec3());
+                    for n in 0..8 {
+                        mark(IVec3::new(if n & 1 == 0 { a.x } else { b.x }, if n & 2 == 0 { a.y } else { b.y }, if n & 4 == 0 { a.z } else { b.z }));
+                    }
+                }
+            }
         }
     }
 }

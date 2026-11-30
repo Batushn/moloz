@@ -13,6 +13,7 @@ pub mod world;
 pub use glam;
 pub mod camera;
 pub mod render;
+mod brickpool;
 pub mod gpu_timer;
 pub mod app;
 pub mod input;

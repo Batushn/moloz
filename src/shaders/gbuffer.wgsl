@@ -1,6 +1,7 @@
 // G-buffer pass. Each body is drawn as its bounding box; the fragment shader walks a ray
-// through the body's voxel grid and writes what it hits. Empty 8×8×8 bricks (from
-// bricks.wgsl) are skipped in one step, so big hollow bodies stay cheap.
+// through the body's voxel grid and writes what it hits. Voxels live in a shared pool of
+// 8×8×8 bricks (brickpool.rs); each body has a table of its bricks, 0 = empty, which the
+// ray skips in one step, so big hollow bodies stay cheap.
 
 struct BodyU {
     model: mat4x4f,     // voxel units -> world
@@ -8,11 +9,34 @@ struct BodyU {
     size: vec4f,        // xyz = grid size in voxels, w = per-body random seed
     flags: vec4f,       // x = 1 when the body is not aligned to the world grid
     prev_model: mat4x4f, // voxel units -> world, last frame (for motion vectors)
+    table: vec4u,        // x = offset of this body's brick table, yzw = its size in bricks
 }
 
 @group(1) @binding(0) var<uniform> body: BodyU;
-@group(1) @binding(1) var vol: texture_3d<u32>;
-@group(1) @binding(2) var bricks: texture_3d<u32>;
+@group(2) @binding(0) var pool: texture_3d<u32>;
+@group(2) @binding(1) var<storage, read> tables: array<u32>;
+
+const POOL_XY: u32 = 64u;
+
+// Pool slot + 1 holding brick `b` of this body (0 = empty brick).
+fn brick_slot(b: vec3i) -> u32 {
+    let d = vec3i(body.table.yzw);
+    return tables[body.table.x + u32(b.x + d.x * (b.y + d.y * b.z))];
+}
+
+// Voxel corner of a pool slot (1-based, as stored in the table).
+fn slot_origin(slot: u32) -> vec3i {
+    let s = slot - 1u;
+    return vec3i(i32(s % POOL_XY), i32((s / POOL_XY) % POOL_XY), i32(s / (POOL_XY * POOL_XY))) * 8;
+}
+
+fn voxel(c: vec3i) -> u32 {
+    let slot = brick_slot(c >> vec3u(3u));
+    if slot == 0u {
+        return 0u;
+    }
+    return textureLoad(pool, slot_origin(slot) + (c & vec3i(7)), 0).r;
+}
 
 struct VsOut {
     @builtin(position) clip: vec4f,
@@ -37,7 +61,7 @@ fn solid(c: vec3i) -> bool {
     if any(c < vec3i(0)) || any(c >= vec3i(body.size.xyz)) {
         return false;
     }
-    return textureLoad(vol, c, 0).r != 0u;
+    return voxel(c) != 0u;
 }
 
 // Rounds one edge direction of a voxel face. `axis` is a tangent of the face, `f` the hit
@@ -96,6 +120,7 @@ fn fs(in: VsOut) -> FsOut {
     var cell = vec3i(0);
     var last_brick = vec3i(-1);
     var brick_full = false;
+    var brick_origin = vec3i(0);
     let max_steps = isize.x + isize.y + isize.z + 8;
     for (var i = 0; i < max_steps; i++) {
         let q = o + d * (t + 0.001);
@@ -106,13 +131,17 @@ fn fs(in: VsOut) -> FsOut {
         let b = cell >> vec3u(3u);
         if any(b != last_brick) {
             last_brick = b;
-            brick_full = textureLoad(bricks, b, 0).r != 0u;
+            let slot = brick_slot(b);
+            brick_full = slot != 0u;
+            if brick_full {
+                brick_origin = slot_origin(slot);
+            }
         }
         // Step to the far side of the current cell: a whole brick if it is empty.
         var base = vec3f(b * 8);
         var cs = 8.0;
         if brick_full {
-            mat = textureLoad(vol, cell, 0).r;
+            mat = textureLoad(pool, brick_origin + (cell & vec3i(7)), 0).r;
             if mat != 0u {
                 break;
             }
@@ -137,7 +166,7 @@ fn fs(in: VsOut) -> FsOut {
     }
     let pl = o + d * t;
     let t_world = t / dl;
-    let px_voxels = t_world * g.outline_color.w / g.occ_origin.w;
+    let px_voxels = t_world * g.outline_color.w / g.misc.w;
 
     // Rounded voxels: lean the normal near edges. Fades out when voxels get tiny on screen.
     let bevel = g.style_c.x * clamp(1.5 - px_voxels * 3.0, 0.0, 1.0);
