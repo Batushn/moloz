@@ -44,6 +44,8 @@ Memory for `bounds` is about 2.1 bytes per voxel on the CPU and 1.15 on the GPU
   shatters), `"soft"` (barely holds anything). `"auto"` picks metal when `metallic` > 0.5,
   soft when light and weak, brittle otherwise.
 - `friction` (default: from `behavior`), `bounce` (0..1, default: from `behavior`).
+- `flammable` (0..1, default: from `behavior`: wood 1, soft 0.5, others 0): how readily it
+  catches fire and burns away.
 - Density below 1000 floats in water.
 - At most 255 materials. `"empty"` is reserved and means "no voxel".
 

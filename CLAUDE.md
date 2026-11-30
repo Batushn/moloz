@@ -17,6 +17,15 @@ general enough for other games.
 | `src/material.rs` | `Material`, `Palette` (id 0 = empty, 1..=255 = materials). |
 | `src/world.rs` | `World`: bodies, `raycast`, `carve_sphere`, `explode`, `step`. **The gameplay API.** |
 | `src/structure.rs` | Structural physics: what holds what up, overloads, tipping, plastic hinges, dents, `impact`, `blast`. |
+| `src/query.rs` | Tags on bodies, `Query` filters, `raycast_with`, `spherecast`, `closest_point`, `bodies_in_sphere/box`, `material_at`, per-body helpers (bounds, velocity, damage, `set_transform`, `set_dynamic`, layers, `drive_to`). |
+| `src/joints.rs` | `add_joint` (ball, hinge, slider, fixed; limits, motors, break force), ropes (`add_rope`, `break_rope`). |
+| `src/trigger.rs` | Box and sphere triggers: `bodies_in_trigger`, `point_in_trigger`, enter/exit events. |
+| `src/events.rs` | `Event` queue: explosions, collapses, impacts, broken joints, triggers, fires, custom. |
+| `src/fire.rs` | Fire spreading over flammable voxels (`ignite`, `extinguish`, `fire_count`). |
+| `src/edit.rs` | `make_hole` (soft/medium/hard reach), `paint`, `set_voxels`, `remove_voxels`. |
+| `src/nav.rs` | `find_path` for walkers and fliers on the occupancy grid. |
+| `src/debug.rs` | `world.debug`: lines, crosses, boxes, labels, watches, log drawn over the frame. |
+| `src/vox.rs` | MagicaVoxel `.vox` load (`World::add_vox`) and save. |
 | `src/physics.rs` | The only file that talks to rapier3d. |
 | `src/occupancy.rs` | World-wide solid/empty grid with mips, used for shadows and AO. |
 | `src/env.rs` | `Environment` (sun, sky, haze, volumetric fog), `Water`, `Style` (post-processing and art knobs). |
@@ -30,7 +39,7 @@ general enough for other games.
 | `src/ui.rs` | Immediate-mode UI: `rect`, `panel`, `text`, `button`. Virtual 720-tall coordinates. |
 | `src/input.rs`, `camera.rs` | Input state (keys, mouse, cursor) and camera (`ray`, `project`). |
 | `src/procgen.rs` | Noise (`fbm2`, `ridge2`, `noise3`), `Rng`, shapes (`capsule`, `blob`, `cylinder`), `World::add_chunked` for huge terrain. |
-| `src/controller.rs` | `FirstPerson`: ready mouse-look/walk/sprint/crouch/jump/swim/fly character; one `update` call per frame. |
+| `src/controller.rs` | `FirstPerson`: ready mouse-look/walk/sprint/crouch/jump/swim/fly character with carrying (E) and throwing; one `update` call per frame. |
 | `examples/viewer.rs` | Flies around a scene file: `scenes/demo.json` (plain), `scenes/cozy.json` (cozy diorama). The engine's own test bed. |
 | `.claude/skills/` | `moloz-new-game`, `moloz-verify`, `moloz-procgen`. |
 
@@ -38,7 +47,7 @@ general enough for other games.
 
 ```sh
 cargo build --release
-cargo test --release                               # volume logic, loose pieces, structures
+cargo test --release                               # volume, structures, every gameplay API (feature_tests.rs)
 cargo run --release --example viewer               # window: WASD, mouse, LMB break, RMB throw, E explode
 cargo run --release --example viewer -- scenes/cozy.json
 ```
@@ -75,8 +84,12 @@ Windowed frame rate on Wayland is capped by the monitor the window lands on, eve
 Commands (`Engine::command` in `app.rs`): `cam X Y Z YAW PITCH`, `look X Y Z`,
 `carve X Y Z RADIUS [POWER]`, `shoot RADIUS [POWER]`, `explode X Y Z RADIUS STRENGTH`,
 `style KEY VALUE`, `env KEY VALUE`, `click X Y` (press the left button at a pixel for one frame), `info`,
-`fallen` (lists dynamic bodies that are not debris: what came down). `style debug 1..4`
-shows lighting only, normals, fog or distance. Add new ones there when a feature needs scripting.
+`fallen` (lists dynamic bodies that are not debris: what came down), `timescale S`, `shake S`,
+`ignite X Y Z`, `extinguish X Y Z R`, `fires`, `hole X Y Z SOFT MEDIUM HARD`,
+`paint X Y Z R #RRGGBB [ALPHA] [CHANCE]`, `rope X1 Y1 Z1 X2 Y2 Z2 [SLACK]`,
+`path X1 Y1 Z1 X2 Y2 Z2` (draws the path), `events` (prints and clears the queue), `debug`.
+`style debug 1..4` shows lighting only, normals, fog or distance. `MOLOZ_SLOW=1` also
+prints where the time of any slow `World::step` went (settle, physics, loads, fire…). Add new ones there when a feature needs scripting.
 A game adds its own by implementing `Game::command` (see `../games/CLAUDE.md` for theirs).
 
 Reference numbers (RTX 3070): viewer demo at 1280×720 ≈ 1.5 ms GPU; showcase at 1920×1080
@@ -221,6 +234,55 @@ behaviour (beams in walls, a pavilion, loaded steel and wood shelves, plates to 
 hut to drop blocks on, a free-standing steel tower) and the unit tests in `structure.rs`
 lock in the basics: floating falls, off-balance tips, steel bends, wood snaps.
 
+## Gameplay APIs
+
+A toolbox in the spirit of what voxel sandbox games expose to scripts; all on `World`
+unless noted, all covered by `src/feature_tests.rs`.
+
+- **Tags and queries** (`query.rs`): `set_tag(id, "door", "")`, `tagged`, `tag`. Filters:
+  `Query::new().require("enemy").exclude("dead").reject(me).only_dynamic()`, then
+  `raycast_with` (exact voxels), `spherecast` (thick ray), `closest_point`,
+  `bodies_in_sphere/box`. Physics-based queries see bodies only after the next `step`.
+- **Bodies**: `bounds`, `centre_of_mass`, `velocity(_at)`, `damage` (0..1 lost),
+  `set_transform`, `set_dynamic`, `set_gravity_scale`, `set_damping`, `set_layers(id, layers,
+  mask)` (collide only when each is in the other's mask), `drive_to` (pull a point towards a
+  target: holding, magnets, cranes). Tag a body `keep` so debris cleanup never removes it.
+- **Joints** (`joints.rs`): `add_joint(a, Some(b) | None, JointSpec::new(JointKind::Hinge, at)
+  .axis(Vec3::Y).limits(0.0, 1.9))`, `set_joint_motor`, `set_joint_target`,
+  `set_joint_break_force`, `joint_movement`, `jointed_bodies`. Ropes: `add_rope(a, pa, b, pb,
+  RopeSpec::new(material).slack(0.1))` makes jointed segments (layer 30, they do not collide
+  with each other); shooting a segment cuts it. Joints vanish when either body is removed or
+  rebuilt as another rigid body (`grow_body`, a static anchor turning dynamic).
+- **Triggers** (`trigger.rs`): `add_trigger(Trigger::boxed(name, lo, hi))`, `bodies_in_trigger`
+  (body centres), `point_in_trigger`, `trigger_empty`; enter/exit events at 10 Hz.
+- **Events** (`events.rs`): `take_events()` each frame for sounds, score, quests;
+  `post_event(name, value)` for your own.
+- **Fire** (`fire.rs`): `Material::flammable` (auto: wood 1, soft 0.5, others 0). `ignite(p)`
+  lights a small patch; flames spread (mostly upwards and with `particles.wind`), blacken,
+  burn voxels away (structures then fail), light their surroundings (`flash_light`) and smoke.
+  Water and `extinguish(lo, hi)` put it out; `max_fires` caps it, `fire_spread` scales it,
+  `blast_ignites` lets explosions start fires.
+- **Editing** (`edit.rs`): `make_hole(p, soft, medium, hard)` reaches further into weak
+  materials (`HOLE_SOFT/MEDIUM/HARD` strength classes); `paint(p, r, "#hex", alpha, chance)`
+  recolours surfaces (palette twins `name@rrggbb`, quantised); `set_voxels` builds (grows the
+  body when needed), `remove_voxels` removes with the usual consequences.
+- **Paths** (`nav.rs`): `find_path(from, to, &PathOptions::walker() | flier())` → `Path {
+  points, reached, length }` on the occupancy grid (follows destruction; headless code calls
+  `refresh_occupancy` first).
+- **Debug drawing** (`debug.rs`): `world.debug.line/cross/aabb/axes/label/path`, `line_for`
+  (stays N seconds), `watch(name, value)`, `print(text)`. Drawn over the frame after
+  `Game::update`, also in `--shot` images.
+- **.vox** (`vox.rs`): `world.add_vox(path, pos, dynamic, &base_material)` adds every model
+  (Z-up converted to Y-up, scene translations kept, MATL metal/glass/emit mapped);
+  `vox::save(path, &volume, &palette)`.
+- **Engine** (`app.rs`): `engine.time_scale` (slow motion), `engine.shake(strength)` and
+  `world.shake_at(p, s)` (camera shake, used by `blast`), `view_camera()` (the camera with
+  shake, what is drawn). `world.flash_light(light, seconds)` for muzzle flashes and blasts.
+- **Player** (`controller.rs`): `FirstPerson` picks up dynamic bodies up to `max_carry` kg with
+  E (`grab_key`), holds them with `drive_to`, throws with LMB (`threw` is true that frame;
+  check `holding()` before firing a weapon). `interact_target` is the `interact`-tagged body
+  under the crosshair; `aim` the body there. Tag `nograb` to forbid carrying.
+
 ## Procedural worlds
 
 `procgen.rs` has the building blocks; `../games/forest` is the worked example (biomes from
@@ -246,5 +308,9 @@ temperature/moisture noise, chunked terrain, parallel tree growth). Rules learne
 - The water surface is one plane per world.
 - Bending is a single kink at the hinge, not a smooth curve; a bent piece stays one rigid body.
 - Structural checks treat static bodies as unrotated; centres of mass assume uniform density.
-- Not built yet: MagicaVoxel `.vox` import, save files, networking, sound,
-  quality presets beyond `render_scale`.
+  Contacts between static bodies are cached by body revision (`face_cache`); a new blast still
+  re-counts the contacts of every body it touched (~20 ms in the forest's dense canopies).
+- Triggers test body centres; `.vox` model rotations are ignored; paths only exist inside
+  the occupancy bounds.
+- Not built yet: save files, networking, sound, vehicles, skeletal animation, sprites in
+  the world, quality presets beyond `render_scale`.

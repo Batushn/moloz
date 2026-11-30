@@ -126,12 +126,14 @@ pub struct Particles {
     pub emitters: Vec<Emitter>,
     /// New particles are dropped once this many exist.
     pub max: usize,
+    /// Wind in m/s: smoke, flames and mist drift with it (sparks and chips barely).
+    pub wind: Vec3,
     rng: u64,
 }
 
 impl Default for Particles {
     fn default() -> Self {
-        Self { list: Vec::new(), emitters: Vec::new(), max: 40_000, rng: 0x9E37_79B9_7F4A_7C15 }
+        Self { list: Vec::new(), emitters: Vec::new(), max: 40_000, wind: Vec3::ZERO, rng: 0x9E37_79B9_7F4A_7C15 }
     }
 }
 
@@ -389,7 +391,10 @@ impl Particles {
             let mut dead = p.age >= p.life;
             if !dead {
                 p.vel.y -= p.gravity * dt;
-                p.vel *= (-p.drag * dt).exp();
+                // Light stuff is carried by the wind: drag pulls its velocity towards it.
+                let carried = if matches!(p.look, Look::Puff | Look::Flame) { 1.0 } else { 0.08 };
+                let air = self.wind * carried;
+                p.vel = air + (p.vel - air) * (-p.drag.max(0.3 * carried) * dt).exp();
                 let next = p.pos + p.vel * dt;
                 if p.bounce && solid(next) {
                     // Work out which axis hit the surface and reflect that part of the velocity.

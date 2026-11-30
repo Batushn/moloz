@@ -80,6 +80,10 @@ fn main() -> Result<()> {
   `world.settle_all()`. Use `world.impact(at, dir, power)` for bullets and
   `world.blast(at, radius, strength)` for explosions. See "Structural physics" in `CLAUDE.md`
   and `../games/lab` for a worked example.
+- Gameplay building blocks already exist (see "Gameplay APIs" in `CLAUDE.md`): tags and
+  filtered queries, joints and ropes, triggers, an event queue, fire, holes by hardness,
+  paint, voxel building, path finding, debug drawing, `.vox` import, slow motion, camera
+  shake, carrying and throwing. Use them before writing your own.
 - Use `FirstPerson` for first-person movement, `procgen` for noise and shapes,
   `world.particles` presets for effects, `world.lights` for light, `World::scorch` for marks.
 - If a game needs something general that the engine lacks, add it to the engine (with

@@ -20,7 +20,10 @@ success says nothing about pictures. Crop and enlarge (Python PIL) to inspect no
 - `--live`: draws every simulated frame instead, so TAA sees real motion (slower).
 - Engine commands: `cam X Y Z YAW PITCH`, `look X Y Z`, `carve X Y Z R [POWER]`,
   `shoot R [POWER]`, `explode X Y Z R STRENGTH`, `style KEY VALUE`, `env KEY VALUE`,
-  `click X Y`, `info`, `fallen`, `style debug 1..4` (lighting, normals, fog, distance).
+  `click X Y`, `info`, `fallen`, `style debug 1..4` (lighting, normals, fog, distance),
+  `ignite`, `fires`, `hole`, `paint`, `rope`, `path` (draws the route), `events`,
+  `timescale`, `shake`, `debug`. Anything a game draws with `world.debug` (lines, labels,
+  watches) shows in the PNG — draw what you want to check.
   Games add their own (`status`, camera placement, …).
 - A game whose controller overrides the camera needs its own fixed-camera command
   (`path`, `view`); the engine's `cam` is overwritten each frame by such games.
@@ -36,7 +39,8 @@ whole frame**, and the worst update and GPU frame with their frame numbers. To c
 hitch, schedule the event inside the bench: `--do "40: blast X Y Z" --bench 150` (bench
 frames continue counting after `--frames`).
 
-- `MOLOZ_SLOW=1` prints physics steps slower than 8 ms.
+- `MOLOZ_SLOW=1` prints physics steps slower than 8 ms and, per slow `World::step`, how long
+  settle, physics, impacts, loads, joints/triggers, fire and debris took.
 - `MOLOZ_TRACE=1` (window only) prints every 2 s where frame time goes: tick, acquire,
   render (CPU), present, GPU.
 - Windowed fps on Wayland is capped by the monitor's refresh even with `--novsync`, and a

@@ -8,14 +8,26 @@
 //! ```
 //!
 //! Keys: WASD move, Shift sprint, Space jump / swim up / fly up, Ctrl crouch / dive /
-//! fly down, V toggles flying (no collisions).
+//! fly down, V toggles flying (no collisions), E picks up / drops a light object (left
+//! click while holding throws it; check `holding()` before firing a weapon).
 
 use crate::app::Engine;
 use crate::input::Key;
 use crate::particles::Preset;
 use crate::physics::CharHandle;
-use crate::world::World;
+use crate::query::Query;
+use crate::world::{BodyId, RayHit, World};
 use glam::{Quat, Vec2, Vec3};
+
+/// Something the character is carrying.
+#[derive(Clone, Copy, Debug)]
+pub struct Held {
+    pub body: BodyId,
+    /// The grabbed point in the body's voxel grid.
+    pub local: Vec3,
+    /// How far in front of the eyes it is held.
+    pub distance: f32,
+}
 
 pub struct FirstPerson {
     pub body: CharHandle,
@@ -37,6 +49,17 @@ pub struct FirstPerson {
     pub crouch: f32,
     /// Advances with walking; drives head bob (games can use it for weapon sway).
     pub bob: f32,
+    /// Key that picks up and drops things (`None` disables carrying).
+    pub grab_key: Option<Key>,
+    /// Heaviest thing it can pick up, kg.
+    pub max_carry: f32,
+    /// How far it can reach, metres.
+    pub reach: f32,
+    /// Speed a thrown object leaves the hands with (m/s, for a 10 kg object; heavier ones go slower).
+    pub throw_speed: f32,
+    pub held: Option<Held>,
+    /// True on the frame something was thrown (so the game does not also fire).
+    pub threw: bool,
 }
 
 pub const RADIUS: f32 = 0.3;
@@ -63,7 +86,91 @@ impl FirstPerson {
             swimming: false,
             crouch: 0.0,
             bob: 0.0,
+            grab_key: Some(Key::KeyE),
+            max_carry: 250.0,
+            reach: 3.0,
+            throw_speed: 14.0,
+            held: None,
+            threw: false,
         }
+    }
+
+    /// What the crosshair points at within `reach` (bodies with physics only).
+    pub fn aim(&self, e: &Engine) -> Option<RayHit> {
+        let fwd = self.view_rot() * Vec3::NEG_Z;
+        e.world.raycast_with(self.eye(e), fwd, self.reach, &Query::new())
+    }
+
+    /// The body under the crosshair within reach that is tagged `interact` (doors, buttons,
+    /// pickups). Show a hint when it is `Some`, act on a key press.
+    pub fn interact_target(&self, e: &Engine) -> Option<BodyId> {
+        let fwd = self.view_rot() * Vec3::NEG_Z;
+        let hit = e.world.raycast_with(self.eye(e), fwd, self.reach, &Query::new())?;
+        e.world.has_tag(hit.body, "interact").then_some(hit.body)
+    }
+
+    /// The body being carried, if any.
+    pub fn holding(&self) -> Option<BodyId> {
+        self.held.map(|h| h.body)
+    }
+
+    /// Picks up the dynamic body under the crosshair if it is light enough.
+    pub fn grab(&mut self, e: &Engine) -> bool {
+        let Some(hit) = self.aim(e) else { return false };
+        let Some(b) = e.world.body(hit.body) else { return false };
+        if !b.dynamic || e.world.mass(hit.body) > self.max_carry || e.world.has_tag(hit.body, "nograb") {
+            return false;
+        }
+        let local = b.world_to_voxel(hit.pos, e.world.voxel_size());
+        self.held = Some(Held { body: hit.body, local, distance: hit.distance.clamp(1.2, self.reach) });
+        true
+    }
+
+    pub fn release(&mut self) {
+        self.held = None;
+    }
+
+    /// Throws what is held along the view direction.
+    pub fn throw(&mut self, e: &mut Engine) {
+        let Some(h) = self.held.take() else { return };
+        let fwd = self.view_rot() * Vec3::NEG_Z;
+        let mass = e.world.mass(h.body).max(1.0);
+        let speed = self.throw_speed * (10.0 / mass).sqrt().clamp(0.15, 1.0);
+        let (_, ang) = e.world.velocity(h.body);
+        e.world.set_velocity(h.body, fwd * speed + Vec3::Y * 1.5, ang);
+        self.threw = true;
+    }
+
+    fn carry(&mut self, e: &mut Engine, dt: f32) {
+        self.threw = false;
+        let pressed = |k: Option<Key>| k.is_some_and(|k| e.input.key_pressed(k));
+        if self.enabled && pressed(self.grab_key) {
+            if self.held.is_some() {
+                self.release();
+            } else {
+                self.grab(e);
+            }
+        }
+        let Some(h) = self.held else { return };
+        let vs = e.world.voxel_size();
+        let Some(point) = e.world.body(h.body).filter(|b| b.dynamic).map(|b| b.voxel_to_world(h.local, vs)) else {
+            self.held = None;
+            return;
+        };
+        let eye = self.eye(e);
+        let target = eye + self.view_rot() * Vec3::NEG_Z * h.distance;
+        if point.distance(target) > self.reach * 1.5 {
+            // Snagged on something or knocked away.
+            self.held = None;
+            return;
+        }
+        if self.enabled && e.input.mouse_pressed(crate::input::MOUSE_LEFT) {
+            self.throw(e);
+            return;
+        }
+        let mass = e.world.mass(h.body).max(1.0);
+        let accel = (6000.0 / mass).clamp(15.0, 120.0);
+        e.world.drive_to(h.body, point, target, 10.0, accel, dt);
     }
 
     /// Camera rotation for the current yaw and pitch.
@@ -169,6 +276,8 @@ impl FirstPerson {
                 }
             }
         }
+
+        self.carry(e, dt);
 
         let bob = if self.flying { Vec3::ZERO } else { Vec3::Y * (self.bob * 2.0).sin().abs() * 0.035 + right * self.bob.sin() * 0.02 };
         e.camera.pos = self.eye(e) + bob;

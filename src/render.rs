@@ -1104,8 +1104,7 @@ impl Renderer {
 
     fn upload_lights(&mut self, world: &World) -> u32 {
         let lights: Vec<LightGpu> = world
-            .lights
-            .iter()
+            .all_lights()
             .filter(|l| l.intensity > 0.0 && l.range > 0.0)
             .take(MAX_LIGHTS)
             .map(|l| {

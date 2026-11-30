@@ -188,6 +188,22 @@ impl Ui {
         self.quad(x, y, w, h, [t, t, t, t], color, radius.min(w * 0.5).min(h * 0.5).max(0.0));
     }
 
+    /// A straight line from `a` to `b` (virtual pixels), `width` virtual pixels thick.
+    pub fn line(&mut self, a: Vec2, b: Vec2, width: f32, color: Color) {
+        let d = b - a;
+        let len = d.length();
+        if len < 1e-4 {
+            return;
+        }
+        let n = Vec2::new(-d.y, d.x) / len * width * 0.5;
+        let s = self.scale;
+        let t = 2.0 / ATLAS_SIZE as f32;
+        // Negative radius = no rounded-box mask; the solid atlas corner gives full coverage.
+        let v = |p: Vec2| UiVertex { pos: (p * s).to_array(), uv: [t, t], color, local: [0.0; 2], half: [1.0; 2], radius: [-1.0, 0.0] };
+        let (p0, p1, p2, p3) = (v(a + n), v(b + n), v(b - n), v(a - n));
+        self.verts.extend_from_slice(&[p0, p1, p2, p0, p2, p3]);
+    }
+
     /// Like `rect`, but also blocks clicks from reaching the world behind it (see `hot`).
     pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
         self.hot |= self.inside(x, y, w, h);

@@ -18,7 +18,7 @@ use crate::material::Behavior;
 use crate::physics::{PhysHandle, Physics, Surface};
 use crate::structure::{Hinge, NeckVerdict, Stats};
 use crate::volume::Volume;
-use glam::{IVec3, Quat, UVec3, Vec3};
+use glam::{DVec3, IVec3, Quat, UVec3, Vec3};
 use std::collections::BTreeMap;
 
 pub type BodyId = u32;
@@ -64,6 +64,27 @@ pub struct Body {
     /// `World::time` when it was added, and when it last took impact damage.
     pub(crate) born: f32,
     pub(crate) last_hit: f32,
+    /// Free-form labels with optional values (`World::set_tag`, `World::tagged`).
+    pub tags: BTreeMap<String, String>,
+    /// Solid voxels when it was added (see `World::damage`).
+    pub(crate) original_voxels: usize,
+    /// Collision layers (see `World::set_layers`).
+    pub(crate) layers: u32,
+    pub(crate) mask: u32,
+    /// Sum of the local grid positions of all solid voxels, kept up to date with every edit,
+    /// so the centre of mass of a huge static body costs nothing (`voxel_sum / voxels`).
+    pub(crate) voxel_sum: DVec3,
+}
+
+/// Sum of the grid positions of a volume's solid voxels.
+pub(crate) fn voxel_sum(volume: &Volume) -> DVec3 {
+    let mut sum = DVec3::ZERO;
+    volume.for_each_solid(|p, _| sum += p.as_dvec3());
+    sum
+}
+
+pub(crate) fn sum_of(points: &[IVec3]) -> DVec3 {
+    points.iter().fold(DVec3::ZERO, |a, p| a + p.as_dvec3())
 }
 
 impl Body {
@@ -151,6 +172,28 @@ pub struct World {
     /// Weight dynamic bodies put on static ones in the last step: (newtons, force-weighted point).
     pub(crate) loads: std::collections::HashMap<BodyId, (f32, Vec3)>,
     pub(crate) steps: u64,
+    pub(crate) events: Vec<crate::events::Event>,
+    pub(crate) joints: BTreeMap<crate::joints::JointId, crate::joints::JointInfo>,
+    pub(crate) next_joint: crate::joints::JointId,
+    pub(crate) ropes: BTreeMap<crate::joints::RopeId, crate::joints::Rope>,
+    pub(crate) next_rope: crate::joints::RopeId,
+    pub(crate) triggers: BTreeMap<crate::trigger::TriggerId, crate::trigger::Trigger>,
+    pub(crate) next_trigger: crate::trigger::TriggerId,
+    pub(crate) fires: crate::fire::Fires,
+    /// At most this many voxels burn at once.
+    pub max_fires: usize,
+    /// How eagerly fire spreads (1 = default, 0 = never spreads).
+    pub fire_spread: f32,
+    /// `blast` sets flammable things nearby on fire.
+    pub blast_ignites: bool,
+    /// Short-lived lights (`flash_light`), with seconds left.
+    pub(crate) flashes: Vec<(Light, f32)>,
+    /// Camera shake requests (where, how strong) for the engine to apply.
+    pub(crate) shakes: Vec<(Vec3, f32)>,
+    /// Lines, labels and watched values drawn over the frame (see `debug.rs`).
+    pub debug: crate::debug::DebugDraw,
+    /// Contacts between static bodies from earlier structural checks.
+    pub(crate) face_cache: crate::structure::FaceCache,
 }
 
 impl World {
@@ -182,6 +225,21 @@ impl World {
             unsettled: Vec::new(),
             loads: std::collections::HashMap::new(),
             steps: 0,
+            events: Vec::new(),
+            joints: BTreeMap::new(),
+            next_joint: 1,
+            ropes: BTreeMap::new(),
+            next_rope: 1,
+            triggers: BTreeMap::new(),
+            next_trigger: 1,
+            fires: Default::default(),
+            max_fires: 400,
+            fire_spread: 1.0,
+            blast_ignites: true,
+            flashes: Vec::new(),
+            shakes: Vec::new(),
+            debug: Default::default(),
+            face_cache: Default::default(),
         }
     }
 
@@ -264,7 +322,11 @@ impl World {
     }
 
     pub(crate) fn surface(stats: &Stats, id: BodyId) -> Surface {
-        Surface { friction: stats.friction, bounce: stats.bounce, user: id }
+        Surface { friction: stats.friction, bounce: stats.bounce, user: id, ..Surface::default() }
+    }
+
+    pub(crate) fn body_surface(body: &Body, id: BodyId) -> Surface {
+        Surface { layers: body.layers, mask: body.mask, ..Self::surface(&body.stats, id) }
     }
 
     /// Adds a body. Returns `None` when the volume has no solid voxels.
@@ -287,6 +349,11 @@ impl World {
             born: self.time,
             last_hit: -1.0,
             scale: 1.0,
+            tags: BTreeMap::new(),
+            original_voxels: voxels,
+            layers: 1,
+            mask: u32::MAX,
+            voxel_sum: voxel_sum(&volume),
             name: name.into(),
             volume,
             pos,
@@ -336,6 +403,11 @@ impl World {
             born: self.time,
             last_hit: -1.0,
             scale: 1.0,
+            tags: BTreeMap::new(),
+            original_voxels: voxels,
+            layers: 1,
+            mask: u32::MAX,
+            voxel_sum: DVec3::ZERO,
         };
         self.bodies.insert(id, body);
         id
@@ -488,12 +560,15 @@ impl World {
             result.removed += removed.len();
             self.after_edit(id, &removed, &mut result.new_bodies);
         }
+        if result.removed > 0 {
+            self.post(crate::events::Event::Carved { at: center, removed: result.removed });
+        }
         result
     }
 
     /// Bookkeeping after voxels were removed from a body: split loose pieces off,
     /// update physics, and flag everything that needs re-uploading.
-    fn after_edit(&mut self, id: BodyId, removed: &[IVec3], new_bodies: &mut Vec<BodyId>) {
+    pub(crate) fn after_edit(&mut self, id: BodyId, removed: &[IVec3], new_bodies: &mut Vec<BodyId>) {
         let vs = self.voxel_size;
         let mut body = self.bodies.remove(&id).unwrap();
         body.revision += 1;
@@ -599,6 +674,7 @@ impl World {
         }
         body.dirty.push((lo, hi));
         body.voxels = body.voxels.saturating_sub(gone.len());
+        body.voxel_sum -= sum_of(&gone);
         if !dynamic {
             // Only the cells that actually lost voxels need re-stamping.
             let (mut wlo, mut whi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -620,7 +696,7 @@ impl World {
         } else {
             if dynamic {
                 body.stats = self.stats_of(&body.volume);
-                self.physics.rebuild(&mut phys, &body.volume, vs, body.stats.density, Self::surface(&body.stats, id));
+                self.physics.rebuild(&mut phys, &body.volume, vs, body.stats.density, Self::body_surface(&body, id));
                 body.phys = Some(phys);
             } else {
                 self.physics.remove_voxels(phys, &gone);
@@ -734,7 +810,7 @@ impl World {
     }
 
     /// The darker twin of a material (created on first use).
-    fn burnt(&mut self, id: u8) -> u8 {
+    pub(crate) fn burnt(&mut self, id: u8) -> u8 {
         let Some(m) = self.palette.get(id).cloned() else { return id };
         if m.name.ends_with("#burnt") || m.emissive > 0.0 {
             return id;
@@ -817,8 +893,16 @@ impl World {
 
     /// Advances physics by `dt` seconds and syncs body transforms.
     pub fn step(&mut self, dt: f32) {
+        let trace = std::env::var_os("MOLOZ_SLOW").is_some();
+        let mut marks: Vec<(&str, std::time::Instant)> = vec![("start", std::time::Instant::now())];
+        let mut mark = |name: &'static str| {
+            if trace {
+                marks.push((name, std::time::Instant::now()));
+            }
+        };
         self.time += dt;
         self.settle();
+        mark("settle");
         self.buoyancy(dt);
         {
             let (occ, water) = (&self.occupancy, &self.water);
@@ -833,7 +917,9 @@ impl World {
                 body.prev_vel = self.physics.velocity(h).0;
             }
         }
+        mark("before physics");
         self.physics.step(dt);
+        mark("physics");
         let mut dead = Vec::new();
         for (&id, body) in self.bodies.iter_mut().filter(|(_, b)| b.dynamic) {
             let Some(phys) = body.phys else { continue };
@@ -851,12 +937,56 @@ impl World {
             self.remove_body(id);
         }
         self.impacts(dt);
+        mark("impacts");
         self.steps += 1;
         if self.steps % 20 == 0 {
             self.check_loads();
+            mark("loads");
         }
         self.update_hinges(dt);
+        self.update_joints();
+        if self.steps % 6 == 0 {
+            self.update_triggers();
+        }
+        mark("joints, triggers");
+        self.update_fires(dt);
+        mark("fire");
+        for f in &mut self.flashes {
+            f.1 -= dt;
+        }
+        self.flashes.retain(|f| f.1 > 0.0);
         self.limit_debris();
+        mark("debris");
+        if trace && marks.last().is_some_and(|m| m.1.duration_since(marks[0].1).as_secs_f32() > 0.008) {
+            let parts: Vec<String> = marks.windows(2).map(|w| format!("{} {:.1}", w[1].0, w[1].1.duration_since(w[0].1).as_secs_f32() * 1000.0)).collect();
+            eprintln!("step {}: {} (ms)", self.steps, parts.join(", "));
+        }
+    }
+
+    /// A light that lasts `seconds` (0 = until the next step), for muzzle flashes,
+    /// explosions and sparks. Not stored in `lights`.
+    pub fn flash_light(&mut self, light: Light, seconds: f32) {
+        self.flashes.push((light, seconds.max(1e-4)));
+    }
+
+    /// `lights` plus the current flashes: what the renderer draws.
+    pub fn all_lights(&self) -> impl Iterator<Item = &Light> {
+        self.lights.iter().chain(self.flashes.iter().map(|f| &f.0))
+    }
+
+    /// Asks the engine to shake the camera: `strength` ~1 for a grenade next to the player,
+    /// fading with the camera's distance from `at`.
+    pub fn shake_at(&mut self, at: Vec3, strength: f32) {
+        self.shakes.push((at, strength));
+    }
+
+    pub(crate) fn take_shakes(&mut self) -> Vec<(Vec3, f32)> {
+        std::mem::take(&mut self.shakes)
+    }
+
+    /// Depth below the water surface at `p` (0 when not under water).
+    pub fn water_depth(&self, p: Vec3) -> f32 {
+        self.water.as_ref().filter(|w| p.y < w.level && w.covers(p.x, p.z)).map_or(0.0, |w| w.level - p.y)
     }
 
     /// Brings the occupancy grid up to date with every change since the last call.
@@ -915,7 +1045,7 @@ impl World {
 }
 
 /// Cheap repeatable noise in 0..1 for a voxel position.
-fn noise(p: IVec3) -> f32 {
+pub(crate) fn noise(p: IVec3) -> f32 {
     let mut h = (p.x as u32).wrapping_mul(0x8da6_b343) ^ (p.y as u32).wrapping_mul(0xd816_3841) ^ (p.z as u32).wrapping_mul(0xcb1a_b31f);
     h ^= h >> 15;
     h = h.wrapping_mul(0x2c1b_3c6d);

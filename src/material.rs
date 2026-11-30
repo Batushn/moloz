@@ -49,6 +49,10 @@ pub struct Material {
     /// Bounciness 0..1; negative = pick from `behavior`.
     #[serde(default = "minus_one")]
     pub bounce: f32,
+    /// How readily it catches fire and burns, 0 (never) to 1 (dry wood); negative = pick
+    /// from `behavior` (wood 1, soft 0.5, others 0).
+    #[serde(default = "minus_one")]
+    pub flammable: f32,
 }
 
 fn minus_one() -> f32 {
@@ -67,7 +71,7 @@ fn default_density() -> f32 {
 
 impl Material {
     pub fn new(name: &str, color: &str) -> Self {
-        Self { name: name.into(), color: color.into(), emissive: 0.0, strength: 1.0, density: default_density(), roughness: default_roughness(), metallic: 0.0, behavior: Behavior::Auto, friction: -1.0, bounce: -1.0 }
+        Self { name: name.into(), color: color.into(), emissive: 0.0, strength: 1.0, density: default_density(), roughness: default_roughness(), metallic: 0.0, behavior: Behavior::Auto, friction: -1.0, bounce: -1.0, flammable: -1.0 }
     }
 
     /// Colour as sRGB bytes. Falls back to magenta when the string is malformed.
@@ -133,6 +137,26 @@ impl Material {
             Behavior::Wood => 0.1,
             Behavior::Soft => 0.0,
             _ => 0.04,
+        }
+    }
+
+    /// Sets how readily it burns (0..1).
+    pub fn burns(mut self, flammable: f32) -> Self {
+        self.flammable = flammable;
+        self
+    }
+
+    pub fn flammability(&self) -> f32 {
+        if self.flammable >= 0.0 {
+            return self.flammable.min(1.0);
+        }
+        if self.emissive > 0.0 {
+            return 0.0;
+        }
+        match self.kind() {
+            Behavior::Wood => 1.0,
+            Behavior::Soft => 0.5,
+            _ => 0.0,
         }
     }
 

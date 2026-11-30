@@ -53,6 +53,12 @@ pub struct Engine {
     pub frame_time: f32,
     /// Draw the performance overlay (toggle with F3).
     pub show_stats: bool,
+    /// Game speed: 1 = normal, 0.2 = slow motion, 0 = paused physics. The frame rate and
+    /// `time` are unaffected.
+    pub time_scale: f32,
+    /// Camera shake left (0 = still). Add with `shake`; fades by itself.
+    pub trauma: f32,
+    shake_view: (Vec3, f32, f32),
     script: Vec<(u64, String)>,
     accumulator: f32,
     release_click: bool,
@@ -97,6 +103,9 @@ impl Engine {
             gpu_frame_ms: 0.0,
             frame_time: 1.0 / 60.0,
             show_stats: false,
+            time_scale: 1.0,
+            trauma: 0.0,
+            shake_view: (Vec3::ZERO, 0.0, 0.0),
             script,
             accumulator: 0.0,
         }
@@ -108,6 +117,36 @@ impl Engine {
         self.world = world;
         self.camera = camera;
         Ok(())
+    }
+
+    /// Shakes the camera: 0.3 a thud, 1 a grenade at your feet. Builds up and fades.
+    pub fn shake(&mut self, strength: f32) {
+        self.trauma = (self.trauma + strength).min(1.5);
+    }
+
+    /// The camera as drawn: `camera` plus the current shake.
+    pub fn view_camera(&self) -> Camera {
+        let mut c = self.camera.clone();
+        c.pos += self.shake_view.0;
+        c.yaw += self.shake_view.1;
+        c.pitch += self.shake_view.2;
+        c
+    }
+
+    fn update_shake(&mut self, dt: f32) {
+        for (at, strength) in self.world.take_shakes() {
+            let d = at.distance(self.camera.pos);
+            self.shake(strength * (1.0 - d / 60.0).max(0.0) / (1.0 + d * 0.12));
+        }
+        self.trauma = (self.trauma - dt * 1.4).max(0.0);
+        let k = self.trauma * self.trauma;
+        let t = self.time * 31.0;
+        let wobble = |f: f32, o: f32| (t * f + o).sin() * 0.6 + (t * f * 2.3 + o * 1.7).sin() * 0.4;
+        self.shake_view = (
+            Vec3::new(wobble(1.0, 0.3), wobble(1.1, 1.9), wobble(0.9, 4.1)) * 0.06 * k,
+            wobble(0.8, 2.6) * 2.5 * k,
+            wobble(1.2, 5.3) * 2.5 * k,
+        );
     }
 
     /// Seconds of real time that physics has not simulated yet. Add `velocity * physics_lag()`
@@ -126,9 +165,30 @@ impl Engine {
     /// - `style KEY VALUE` / `env KEY VALUE` — change one numeric field of `world.style` / `world.env`
     /// - `click X Y` — move the cursor to a pixel and press the left mouse button for one frame
     /// - `info` — print body and voxel counts
+    /// - `fallen` — list dynamic bodies that are not debris
+    /// - `timescale S`, `shake S` — slow motion, camera shake
+    /// - `ignite X Y Z`, `extinguish X Y Z R`, `fires` — fire
+    /// - `hole X Y Z SOFT MEDIUM HARD` — `World::make_hole`
+    /// - `paint X Y Z R #RRGGBB [ALPHA] [CHANCE]` — spray paint
+    /// - `rope X1 Y1 Z1 X2 Y2 Z2 [SLACK]` — a rope between two points (tied to whatever is there)
+    /// - `path X1 Y1 Z1 X2 Y2 Z2` — find a walking path and draw it
+    /// - `events` — print (and clear) the event queue
+    /// - `debug` — show or hide debug drawing
     pub fn command(&mut self, line: &str) -> Result<String> {
         let mut words = line.split_whitespace();
         let name = words.next().unwrap_or("");
+        if name == "paint" {
+            let rest: Vec<&str> = words.collect();
+            let num = |i: usize| rest.get(i).and_then(|w| w.parse::<f32>().ok());
+            let (Some(x), Some(y), Some(z), Some(r), Some(color)) = (num(0), num(1), num(2), num(3), rest.get(4)) else { bail!("usage: paint X Y Z R #RRGGBB [ALPHA] [CHANCE]") };
+            let n = self.world.paint(Vec3::new(x, y, z), r, color, num(5).unwrap_or(1.0), num(6).unwrap_or(1.0));
+            return Ok(format!("painted {n} voxels"));
+        }
+        if name == "events" {
+            let list = self.world.take_events();
+            let text: Vec<String> = list.iter().map(|e| format!("{e:?}")).collect();
+            return Ok(format!("{} events: {}", list.len(), text.join("; ")));
+        }
         if name == "style" || name == "env" {
             let (Some(key), Some(value)) = (words.next(), words.next()) else { bail!("usage: {name} KEY VALUE") };
             let value: f32 = value.parse().with_context(|| format!("'{value}' is not a number"))?;
@@ -199,7 +259,64 @@ impl Engine {
                 }
                 Ok(format!("{} bodies ({dynamic} dynamic), {voxels} voxels", self.world.body_count()))
             }
-            other => bail!("unknown command '{other}'. known: cam, look, carve, shoot, explode, style, env, click, info, fallen"),
+            "timescale" => {
+                need(1)?;
+                self.time_scale = nums[0].max(0.0);
+                Ok(String::new())
+            }
+            "shake" => {
+                need(1)?;
+                self.shake(nums[0]);
+                Ok(String::new())
+            }
+            "ignite" => {
+                need(3)?;
+                let ok = self.world.ignite(Vec3::new(nums[0], nums[1], nums[2]));
+                Ok(if ok { "burning".into() } else { "nothing flammable there".into() })
+            }
+            "extinguish" => {
+                need(4)?;
+                let c = Vec3::new(nums[0], nums[1], nums[2]);
+                Ok(format!("put out {}", self.world.extinguish(c - nums[3], c + nums[3])))
+            }
+            "fires" => Ok(format!("{} burning voxels", self.world.fire_count())),
+            "hole" => {
+                need(6)?;
+                let r = self.world.make_hole(Vec3::new(nums[0], nums[1], nums[2]), nums[3], nums[4], nums[5]);
+                Ok(format!("removed {} voxels, {} new bodies", r.removed, r.new_bodies.len()))
+            }
+            "rope" => {
+                need(6)?;
+                let (a, b) = (Vec3::new(nums[0], nums[1], nums[2]), Vec3::new(nums[3], nums[4], nums[5]));
+                let mat = match self.world.palette.find("rope") {
+                    Some(m) => m,
+                    None => self.world.palette.add(crate::material::Material::new("rope", "#8a6a43").dense(1200.0).rough(0.9).behave(crate::material::Behavior::Wood)),
+                };
+                let at = |w: &World, p: Vec3| w.material_at(p).map(|(id, _)| id);
+                let (ba, bb) = (at(&self.world, a), at(&self.world, b));
+                let spec = crate::joints::RopeSpec::new(mat).slack(nums.get(6).copied().unwrap_or(0.1));
+                match self.world.add_rope(ba, a, bb, b, spec) {
+                    Some(r) => Ok(format!("rope {r}: {:?} -> {:?}", ba, bb)),
+                    None => bail!("could not make the rope"),
+                }
+            }
+            "path" => {
+                need(6)?;
+                let (a, b) = (Vec3::new(nums[0], nums[1], nums[2]), Vec3::new(nums[3], nums[4], nums[5]));
+                self.world.refresh_occupancy();
+                match self.world.find_path(a, b, &crate::nav::PathOptions::walker()) {
+                    Some(p) => {
+                        self.world.debug.path_for(&p.points, if p.reached { "#40ff70" } else { "#ffb040" }, 30.0);
+                        Ok(format!("{} points, {:.1} m, reached {}", p.points.len(), p.length, p.reached))
+                    }
+                    None => Ok("cannot stand at the start".into()),
+                }
+            }
+            "debug" => {
+                self.world.debug.hidden = !self.world.debug.hidden;
+                Ok(String::new())
+            }
+            other => bail!("unknown command '{other}'. known: cam, look, carve, shoot, explode, style, env, click, info, fallen, timescale, shake, ignite, extinguish, fires, hole, paint, rope, path, events, debug"),
         }
     }
 
@@ -245,10 +362,13 @@ impl Engine {
             self.show_stats = !self.show_stats;
         }
         game.update(self, dt);
+        self.update_shake(dt);
+        let view = self.view_camera();
+        self.world.debug.draw(&mut self.ui, &view, self.screen, dt);
         if self.show_stats {
             self.draw_stats();
         }
-        self.accumulator = (self.accumulator + dt).min(FIXED_STEP * 4.0);
+        self.accumulator = (self.accumulator + dt * self.time_scale.max(0.0)).min(FIXED_STEP * 4.0);
         while self.accumulator >= FIXED_STEP * 0.999 {
             let t = Instant::now();
             self.world.step(FIXED_STEP);
@@ -365,12 +485,14 @@ fn run_headless(engine: &mut Engine, game: &mut dyn Game, opts: &Options, path: 
                     })
                     .create_view(&Default::default())
             });
-            r.render(&mut engine.world, &engine.camera, &engine.ui, engine.time, view);
+            let cam = engine.view_camera();
+            r.render(&mut engine.world, &cam, &engine.ui, engine.time, view);
         }
     }
     let mut renderer = renderer.unwrap_or_else(|| Renderer::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, opts.size, &engine.world, &engine.ui));
     let warmup = if opts.live { 0 } else { 24 };
-    let pixels = renderer.render_to_pixels(&mut engine.world, &engine.camera, &engine.ui, engine.time, warmup);
+    let cam = engine.view_camera();
+    let pixels = renderer.render_to_pixels(&mut engine.world, &cam, &engine.ui, engine.time, warmup);
     if opts.bench > 0 {
         let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("bench"),
@@ -397,7 +519,8 @@ fn run_headless(engine: &mut Engine, game: &mut dyn Game, opts: &Options, path: 
                 worst_update = (u, frame);
             }
             let t = Instant::now();
-            renderer.render(&mut engine.world, &engine.camera, &engine.ui, engine.time, &view);
+            let cam = engine.view_camera();
+            renderer.render(&mut engine.world, &cam, &engine.ui, engine.time, &view);
             renderer.finish();
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             draw += ms;
@@ -529,7 +652,8 @@ impl App<'_> {
         };
         let acquired = Instant::now();
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(gfx.view_format), ..Default::default() });
-        gfx.renderer.render(&mut self.engine.world, &self.engine.camera, &self.engine.ui, self.engine.time, &view);
+        let cam = self.engine.view_camera();
+        gfx.renderer.render(&mut self.engine.world, &cam, &self.engine.ui, self.engine.time, &view);
         let rendered = Instant::now();
         gfx.window.pre_present_notify();
         gfx.renderer.queue.present(frame);

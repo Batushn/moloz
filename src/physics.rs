@@ -13,12 +13,80 @@ pub struct Surface {
     pub bounce: f32,
     /// Stored on the collider so contacts can be traced back to the body (`World` body id).
     pub user: u32,
+    /// Collision layers this body is on (bits), and the layers it collides with. Two bodies
+    /// touch only when each one's `layers` is in the other's `mask`.
+    pub layers: u32,
+    pub mask: u32,
 }
 
 impl Default for Surface {
     fn default() -> Self {
-        Self { friction: 0.8, bounce: 0.05, user: u32::MAX }
+        Self { friction: 0.8, bounce: 0.05, user: u32::MAX, layers: 1, mask: u32::MAX }
     }
+}
+
+fn groups(layers: u32, mask: u32) -> InteractionGroups {
+    InteractionGroups::new(Group::from_bits_truncate(layers), Group::from_bits_truncate(mask), InteractionTestMode::And)
+}
+
+/// What kind of joint ties two bodies together (see `Physics::add_joint`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JointKind {
+    /// Turns freely in every direction around the anchor point (a ball-and-socket).
+    Ball,
+    /// Turns around one axis only (a door hinge, a wheel axle).
+    Hinge,
+    /// Slides along one axis without turning (a drawer, a piston).
+    Slider,
+    /// Holds the two bodies rigidly together (glue, a weld).
+    Fixed,
+}
+
+/// Where and how a joint attaches. Positions and axes are in world space at creation time.
+#[derive(Clone, Copy, Debug)]
+pub struct JointSpec {
+    pub kind: JointKind,
+    /// The anchor point.
+    pub at: Vec3,
+    /// Hinge and slider axis.
+    pub axis: Vec3,
+    /// Hinge: angle range in radians; slider: distance range in metres; ball: the cone
+    /// angle (both values) it may swing away from the starting pose. `None` = free.
+    pub limits: Option<[f32; 2]>,
+    /// Whether the two joined bodies still collide with each other.
+    pub collide: bool,
+}
+
+impl JointSpec {
+    pub fn new(kind: JointKind, at: Vec3) -> Self {
+        Self { kind, at, axis: Vec3::Y, limits: None, collide: false }
+    }
+
+    pub fn axis(mut self, axis: Vec3) -> Self {
+        self.axis = axis.normalize_or(Vec3::Y);
+        self
+    }
+
+    pub fn limits(mut self, min: f32, max: f32) -> Self {
+        self.limits = Some([min, max]);
+        self
+    }
+
+    pub fn colliding(mut self) -> Self {
+        self.collide = true;
+        self
+    }
+}
+
+/// A hit from a shape cast (`Physics::sweep_sphere`).
+#[derive(Clone, Copy, Debug)]
+pub struct SweepHit {
+    /// `Surface::user` of the collider that was hit.
+    pub user: u32,
+    pub point: Vec3,
+    pub normal: Vec3,
+    /// Distance the sphere's centre travelled before touching.
+    pub distance: f32,
 }
 
 /// A hard contact between two bodies during the last step.
@@ -74,6 +142,8 @@ pub struct Physics {
     soft_bodies: SoftBodySet,
     ccd: CCDSolver,
     impacts: ImpactCollector,
+    /// A fixed body without colliders that joints attach to when they hold onto "the world".
+    ground: Option<RigidBodyHandle>,
 }
 
 /// Handles of one body inside rapier.
@@ -97,6 +167,7 @@ fn make_collider(volume: &Volume, voxel_size: f32, density: f32, dynamic: bool, 
     let builder = ColliderBuilder::voxels(Vec3::splat(voxel_size), &solid_keys(volume))
         .friction(surface.friction)
         .restitution(surface.bounce)
+        .collision_groups(groups(surface.layers, surface.mask))
         .user_data(surface.user as u128);
     if dynamic {
         // Report hard hits (the threshold is set once the mass is known).
@@ -124,6 +195,7 @@ impl Default for Physics {
             soft_bodies: SoftBodySet::new(),
             ccd: CCDSolver::new(),
             impacts: ImpactCollector::default(),
+            ground: None,
         }
     }
 }
@@ -323,5 +395,158 @@ impl Physics {
         let rb = &mut self.bodies[h.0];
         rb.set_translation(pos, true);
         rb.set_linvel(Vec3::ZERO, true);
+    }
+
+    /// Joins `a` to `b` (or to the fixed world when `b` is `None`). See `JointSpec`.
+    pub fn add_joint(&mut self, a: PhysHandle, b: Option<PhysHandle>, spec: JointSpec) -> JointHandle {
+        let rb2 = match b {
+            Some(b) => b.rb,
+            None => *self.ground.get_or_insert_with(|| self.bodies.insert(RigidBodyBuilder::fixed().build())),
+        };
+        let (p1, p2) = (*self.bodies[a.rb].position(), *self.bodies[rb2].position());
+        let mut joint: GenericJoint = match spec.kind {
+            JointKind::Ball => SphericalJointBuilder::new().build().into(),
+            JointKind::Hinge => RevoluteJointBuilder::new(Vec3::X).build().into(),
+            JointKind::Slider => PrismaticJointBuilder::new(Vec3::X).build().into(),
+            JointKind::Fixed => FixedJointBuilder::new().build().into(),
+        };
+        joint.set_local_anchor1(p1.inverse_transform_point(spec.at));
+        joint.set_local_anchor2(p2.inverse_transform_point(spec.at));
+        if matches!(spec.kind, JointKind::Hinge | JointKind::Slider) {
+            joint.set_local_axis1(p1.rotation.inverse() * spec.axis);
+            joint.set_local_axis2(p2.rotation.inverse() * spec.axis);
+        }
+        joint.set_contacts_enabled(spec.collide);
+        if let Some(l) = spec.limits {
+            match spec.kind {
+                JointKind::Hinge => {
+                    joint.set_limits(JointAxis::AngX, l);
+                }
+                JointKind::Slider => {
+                    joint.set_limits(JointAxis::LinX, l);
+                }
+                JointKind::Ball => {
+                    for axis in [JointAxis::AngY, JointAxis::AngZ] {
+                        joint.set_limits(axis, [-l[1].abs(), l[1].abs()]);
+                    }
+                }
+                JointKind::Fixed => {}
+            }
+        }
+        JointHandle(self.impulse_joints.insert(a.rb, rb2, joint, true))
+    }
+
+    /// Hinge or slider motor. `velocity` in rad/s or m/s; `max_force` in N·m or N
+    /// (0 turns the motor off).
+    pub fn set_joint_motor(&mut self, j: JointHandle, velocity: f32, max_force: f32) {
+        if let Some(joint) = self.impulse_joints.get_mut(j.0, true) {
+            let axis = if joint.data.locked_axes.contains(JointAxesMask::LIN_X) { JointAxis::AngX } else { JointAxis::LinX };
+            joint.data.set_motor_model(axis, MotorModel::ForceBased);
+            joint.data.set_motor(axis, 0.0, velocity, 0.0, 1.0e5);
+            joint.data.set_motor_max_force(axis, max_force);
+        }
+    }
+
+    /// Drives a hinge (radians) or slider (metres) towards `target` like a spring:
+    /// `stiffness` N·m per radian (or N per metre), damped, capped at `max_force`.
+    pub fn set_joint_target(&mut self, j: JointHandle, target: f32, stiffness: f32, max_force: f32) {
+        if let Some(joint) = self.impulse_joints.get_mut(j.0, true) {
+            let axis = if joint.data.locked_axes.contains(JointAxesMask::LIN_X) { JointAxis::AngX } else { JointAxis::LinX };
+            joint.data.set_motor_model(axis, MotorModel::ForceBased);
+            joint.data.set_motor(axis, target, 0.0, stiffness, stiffness * 0.2);
+            joint.data.set_motor_max_force(axis, max_force);
+        }
+    }
+
+    /// Hinge angle (radians) or slider offset (metres) from where the joint was made.
+    pub fn joint_movement(&self, j: JointHandle) -> f32 {
+        let Some(joint) = self.impulse_joints.get(j.0) else { return 0.0 };
+        let (Some(b1), Some(b2)) = (self.bodies.get(joint.body1()), self.bodies.get(joint.body2())) else { return 0.0 };
+        let d = &joint.data;
+        let f1 = *b1.position() * d.local_frame1;
+        let f2 = *b2.position() * d.local_frame2;
+        if d.locked_axes.contains(JointAxesMask::LIN_X) {
+            // Hinge: twist of frame 2 relative to frame 1 around X.
+            let rel = f1.rotation.inverse() * f2.rotation;
+            let a = 2.0 * rel.x.atan2(rel.w);
+            if a > std::f32::consts::PI { a - std::f32::consts::TAU } else if a < -std::f32::consts::PI { a + std::f32::consts::TAU } else { a }
+        } else {
+            (f2.translation - f1.translation).dot(f1.rotation * Vec3::X)
+        }
+    }
+
+    /// Puts a body on collision layers (see `Surface::layers`).
+    pub fn set_layers(&mut self, h: PhysHandle, layers: u32, mask: u32) {
+        if let Some(c) = self.colliders.get_mut(h.col) {
+            c.set_collision_groups(groups(layers, mask));
+        }
+    }
+
+    pub fn set_gravity_scale(&mut self, h: PhysHandle, scale: f32) {
+        self.bodies[h.rb].set_gravity_scale(scale, true);
+    }
+
+    /// Air drag: how fast the body loses linear and angular speed (per second).
+    pub fn set_damping(&mut self, h: PhysHandle, linear: f32, angular: f32) {
+        let rb = &mut self.bodies[h.rb];
+        rb.set_linear_damping(linear);
+        rb.set_angular_damping(angular);
+    }
+
+    /// Teleports a body (keeps its velocity).
+    pub fn set_pose(&mut self, h: PhysHandle, pos: Vec3, rot: Quat) {
+        self.bodies[h.rb].set_position(Pose::from_parts(pos, rot), true);
+    }
+
+    /// World centre of mass.
+    pub fn centre_of_mass(&self, h: PhysHandle) -> Vec3 {
+        self.bodies[h.rb].center_of_mass()
+    }
+
+    /// Velocity of the body's material at a world point (includes spin).
+    pub fn velocity_at(&self, h: PhysHandle, point: Vec3) -> Vec3 {
+        self.bodies[h.rb].velocity_at_point(point)
+    }
+
+    fn query_with<T>(&self, accept: &dyn Fn(u32) -> bool, f: impl FnOnce(&QueryPipeline) -> T) -> T {
+        let predicate = |_: ColliderHandle, c: &Collider| accept(c.user_data as u32);
+        let filter = QueryFilter { predicate: Some(&predicate), ..QueryFilter::default() };
+        let q = self.broad_phase.as_query_pipeline(self.narrow_phase.query_dispatcher(), &self.bodies, &self.colliders, filter);
+        f(&q)
+    }
+
+    /// Moves a sphere of `radius` from `origin` along `dir` and reports the first collider it
+    /// touches. `accept` filters by `Surface::user`. Bodies added since the last `step` are
+    /// not seen yet.
+    pub fn sweep_sphere(&self, origin: Vec3, dir: Vec3, max_distance: f32, radius: f32, accept: &dyn Fn(u32) -> bool) -> Option<SweepHit> {
+        let dir = dir.normalize_or_zero();
+        let ball = Ball::new(radius.max(1e-3));
+        let options = rapier3d::parry::query::ShapeCastOptions { max_time_of_impact: max_distance, stop_at_penetration: true, ..rapier3d::parry::query::ShapeCastOptions::default() };
+        self.query_with(accept, |q| {
+            let (handle, hit) = q.cast_shape(&Pose::from_translation(origin), dir, &ball, options)?;
+            let user = self.colliders.get(handle)?.user_data as u32;
+            Some(SweepHit { user, point: hit.witness1, normal: hit.normal1, distance: hit.time_of_impact })
+        })
+    }
+
+    /// Nearest point on any accepted collider within `max_distance`: (user, point).
+    pub fn closest_point(&self, point: Vec3, max_distance: f32, accept: &dyn Fn(u32) -> bool) -> Option<(u32, Vec3)> {
+        self.query_with(accept, |q| {
+            let (handle, proj) = q.project_point(point, max_distance, true)?;
+            let user = self.colliders.get(handle)?.user_data as u32;
+            ((proj.point - point).length() <= max_distance).then_some((user, proj.point))
+        })
+    }
+
+    /// Every accepted collider overlapping a sphere (`Surface::user` of each).
+    pub fn overlap_sphere(&self, centre: Vec3, radius: f32, accept: &dyn Fn(u32) -> bool) -> Vec<u32> {
+        let ball = Ball::new(radius.max(1e-3));
+        self.query_with(accept, |q| q.intersect_shape(Pose::from_translation(centre), &ball).map(|(_, c)| c.user_data as u32).collect())
+    }
+
+    /// Every accepted collider overlapping an axis-aligned box.
+    pub fn overlap_box(&self, lo: Vec3, hi: Vec3, accept: &dyn Fn(u32) -> bool) -> Vec<u32> {
+        let cuboid = Cuboid::new(((hi - lo) * 0.5).max(Vec3::splat(1e-3)));
+        self.query_with(accept, |q| q.intersect_shape(Pose::from_translation((lo + hi) * 0.5), &cuboid).map(|(_, c)| c.user_data as u32).collect())
     }
 }

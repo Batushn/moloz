@@ -15,6 +15,7 @@
 //!   both sides at the contact, in proportion to the impulse and the material strength.
 //! - **Debris budget**: past `max_debris` dynamic bodies, the smallest resting ones crumble.
 
+use crate::events::Event;
 use crate::material::Behavior;
 use crate::particles::Preset;
 use crate::physics::JointHandle;
@@ -78,8 +79,12 @@ pub(crate) enum NeckVerdict {
 }
 
 /// Faces two static bodies share, from the first one's side.
+/// Contacts between pairs of static bodies, with the two bodies' revisions they were
+/// counted at (kept across checks in `World::face_cache`).
+pub(crate) type FaceCache = HashMap<(BodyId, BodyId), (u32, u32, Faces)>;
+
 #[derive(Clone, Copy, Default)]
-struct Faces {
+pub(crate) struct Faces {
     /// The first body rests on the second.
     below: u32,
     side: u32,
@@ -448,27 +453,35 @@ impl World {
         if lo.cmpgt(hi).any() {
             return f;
         }
+        let (da, db) = (a.volume.data(), b.volume.data());
+        let ia = |p: IVec3| (p.x + sa.x * (p.y + sa.y * p.z)) as usize;
+        let solid_b = |p: IVec3| {
+            let q = p - off;
+            q.cmpge(IVec3::ZERO).all() && q.cmplt(sb).all() && db[(q.x + sb.x * (q.y + sb.y * q.z)) as usize] != 0
+        };
         for z in lo.z..=hi.z {
             for y in lo.y..=hi.y {
+                let row = ia(IVec3::new(0, y, z));
                 for x in lo.x..=hi.x {
-                    let p = IVec3::new(x, y, z);
-                    if a.volume.get(p) == 0 {
+                    if da[row + x as usize] == 0 {
                         continue;
                     }
+                    let p = IVec3::new(x, y, z);
                     for d in DIRS {
-                        if b.volume.get(p + d - off) != 0 {
-                            let at = a.pos + (p.as_vec3() + 0.5 + d.as_vec3() * 0.5) * vs;
-                            match d.y {
-                                -1 => {
-                                    f.below += 1;
-                                    f.foot_lo = f.foot_lo.min(Vec2::new(at.x, at.z) - vs * 0.5);
-                                    f.foot_hi = f.foot_hi.max(Vec2::new(at.x, at.z) + vs * 0.5);
-                                }
-                                1 => f.above += 1,
-                                _ => f.side += 1,
-                            }
-                            f.sum += at;
+                        if !solid_b(p + d) {
+                            continue;
                         }
+                        let at = a.pos + (p.as_vec3() + 0.5 + d.as_vec3() * 0.5) * vs;
+                        match d.y {
+                            -1 => {
+                                f.below += 1;
+                                f.foot_lo = f.foot_lo.min(Vec2::new(at.x, at.z) - vs * 0.5);
+                                f.foot_hi = f.foot_hi.max(Vec2::new(at.x, at.z) + vs * 0.5);
+                            }
+                            1 => f.above += 1,
+                            _ => f.side += 1,
+                        }
+                        f.sum += at;
                     }
                 }
             }
@@ -486,22 +499,14 @@ impl World {
         (lo + hi) * 0.5
     }
 
-    /// Centre of mass (uniform density) of a static body: the mean of its voxels. Very big
-    /// bodies use the middle of their box instead.
+    /// Centre of mass (uniform density) of a static body: the mean of its voxels, kept
+    /// up to date incrementally (`Body::voxel_sum`).
     fn mass_centre(&self, b: &Body) -> Vec3 {
-        let s = b.volume.size();
-        if s.x as u64 * s.y as u64 * s.z as u64 > 4_000_000 {
+        if b.voxels == 0 {
             return self.centre_of(b);
         }
-        let (mut sum, mut n) = (Vec3::ZERO, 0u32);
-        b.volume.for_each_solid(|p, _| {
-            sum += p.as_vec3();
-            n += 1;
-        });
-        if n == 0 {
-            return self.centre_of(b);
-        }
-        b.pos + b.rot * ((sum / n as f32 + 0.5) * self.voxel_size())
+        let mean = (b.voxel_sum / b.voxels as f64).as_vec3();
+        b.pos + b.rot * ((mean + 0.5) * self.voxel_size())
     }
 
     /// Structural check after static bodies changed: bodies with no path of contacts down to
@@ -513,7 +518,7 @@ impl World {
         }
         let mut queue: Vec<BodyId> = std::mem::take(&mut self.unsettled);
         let mut checked: HashSet<BodyId> = HashSet::new();
-        let mut faces: HashMap<(BodyId, BodyId), Faces> = HashMap::new();
+        let mut faces: FaceCache = std::mem::take(&mut self.face_cache);
         for _round in 0..32 {
             if queue.is_empty() {
                 break;
@@ -566,32 +571,43 @@ impl World {
                     Some((anchor, at, NeckVerdict::Bends { yield_torque, max_bend, max_force })) => {
                         self.make_dynamic(id);
                         self.hinge(id, anchor, at, yield_torque, max_bend, max_force);
+                        self.post(Event::Bent { body: id });
                     }
                     Some((_, at, _)) => {
                         self.make_dynamic(id);
                         self.particles.emit(Preset::Dust, at, Vec3::Y, 10);
+                        self.post(Event::Collapsed { body: id });
                     }
-                    None => self.make_dynamic(id),
+                    None => {
+                        self.make_dynamic(id);
+                        self.post(Event::Collapsed { body: id });
+                    }
                 }
                 queue.push(id);
             }
         }
+        if faces.len() > 50_000 {
+            faces.clear();
+        }
+        self.face_cache = faces;
     }
 
-    fn pair_faces(&self, a: BodyId, b: BodyId, cache: &mut HashMap<(BodyId, BodyId), Faces>) -> Faces {
-        if let Some(f) = cache.get(&(a, b)) {
-            return *f;
-        }
+    fn pair_faces(&self, a: BodyId, b: BodyId, cache: &mut FaceCache) -> Faces {
         let (Some(ba), Some(bb)) = (self.body(a), self.body(b)) else { return Faces::default() };
+        if let Some(&(ra, rb, f)) = cache.get(&(a, b)) {
+            if ra == ba.revision && rb == bb.revision {
+                return f;
+            }
+        }
         let off = ((bb.pos - ba.pos) / self.voxel_size()).round().as_ivec3();
         let f = self.faces_between(ba, bb, off);
-        cache.insert((a, b), f);
+        cache.insert((a, b), (ba.revision, bb.revision, f));
         f
     }
 
     /// Breadth-first over touching static bodies, looking for a foundation. Gives up (and
     /// says yes) after many bodies, so huge connected structures stay cheap.
-    fn reaches_foundation(&self, start: BodyId, cache: &mut HashMap<(BodyId, BodyId), Faces>) -> bool {
+    fn reaches_foundation(&self, start: BodyId, cache: &mut FaceCache) -> bool {
         let mut seen = HashSet::from([start]);
         let mut frontier = vec![start];
         while let Some(id) = frontier.pop() {
@@ -613,13 +629,13 @@ impl World {
 
     /// Weight on a body (its own plus whatever rests directly on it) against what its lower
     /// contacts can carry. Returns the strongest support and what happens when it fails.
-    fn overloaded(&self, id: BodyId, cache: &mut HashMap<(BodyId, BodyId), Faces>) -> Option<(BodyId, Vec3, NeckVerdict)> {
+    fn overloaded(&self, id: BodyId, cache: &mut FaceCache) -> Option<(BodyId, Vec3, NeckVerdict)> {
         self.overloaded_with(id, None, cache)
     }
 
     /// True when every static body `n` touches is `id`: it rests or hangs on `id` alone,
     /// so it cannot count as holding `id` up.
-    fn depends_on(&self, n: BodyId, id: BodyId, cache: &mut HashMap<(BodyId, BodyId), Faces>) -> bool {
+    fn depends_on(&self, n: BodyId, id: BodyId, cache: &mut FaceCache) -> bool {
         let Some(nb) = self.body(n) else { return true };
         if self.is_foundation(nb) {
             return false;
@@ -628,7 +644,7 @@ impl World {
     }
 
     /// `extra` = (kg, where it presses) from dynamic things resting on the body.
-    fn overloaded_with(&self, id: BodyId, extra: Option<(f32, Vec3)>, cache: &mut HashMap<(BodyId, BodyId), Faces>) -> Option<(BodyId, Vec3, NeckVerdict)> {
+    fn overloaded_with(&self, id: BodyId, extra: Option<(f32, Vec3)>, cache: &mut FaceCache) -> Option<(BodyId, Vec3, NeckVerdict)> {
         let body = self.body(id)?;
         let vs = self.voxel_size();
         let centre = self.mass_centre(body);
@@ -764,7 +780,7 @@ impl World {
         let old = body.phys.take().expect("checked above");
         self.physics.remove(old);
         let vs = self.voxel_size();
-        body.phys = Some(self.physics.add(&body.volume, vs, body.pos, body.rot, true, body.stats.density, Self::surface(&body.stats, id)));
+        body.phys = Some(self.physics.add(&body.volume, vs, body.pos, body.rot, true, body.stats.density, Self::body_surface(&body, id)));
         body.dynamic = true;
         body.moved = true;
         body.born = self.time;
@@ -783,6 +799,7 @@ impl World {
         }
         let vs = self.voxel_size();
         body.volume = body.volume.padded(lo, hi);
+        body.voxel_sum += lo.as_dvec3() * body.voxels as f64;
         body.pos -= body.rot * (lo.as_vec3() * vs);
         body.revision += 1;
         body.dirty.clear();
@@ -791,7 +808,7 @@ impl World {
         if let Some(old) = body.phys.take() {
             let vel = if body.dynamic { Some(self.physics.velocity(old)) } else { None };
             self.physics.remove(old);
-            let h = self.physics.add(&body.volume, vs, body.pos, body.rot, body.dynamic, body.stats.density, Self::surface(&body.stats, id));
+            let h = self.physics.add(&body.volume, vs, body.pos, body.rot, body.dynamic, body.stats.density, Self::body_surface(&body, id));
             if let Some((l, a)) = vel {
                 self.physics.set_velocity(h, l, a);
             }
@@ -904,6 +921,7 @@ impl World {
                 continue;
             }
             moved_total += removed.len();
+            body.voxel_sum += crate::world::sum_of(&added) - crate::world::sum_of(&removed);
             let (mut blo, mut bhi) = (IVec3::MAX, IVec3::MIN);
             for p in removed.iter().chain(&added) {
                 blo = blo.min(*p);
@@ -914,7 +932,7 @@ impl World {
             body.moved = true;
             let mut phys = body.phys.expect("only bodies with physics are listed");
             if body.dynamic {
-                self.physics.rebuild(&mut phys, &body.volume, vs, body.stats.density, Self::surface(&body.stats, id));
+                self.physics.rebuild(&mut phys, &body.volume, vs, body.stats.density, Self::body_surface(&body, id));
                 body.phys = Some(phys);
             } else {
                 self.physics.remove_voxels(phys, &removed);
@@ -941,6 +959,17 @@ impl World {
     /// loose things, and spawns fire, smoke and sparks.
     pub fn blast(&mut self, center: Vec3, radius: f32, power: f32) -> CarveResult {
         let result = self.carve_sphere(center, radius, power);
+        self.post(Event::Explosion { at: center, radius });
+        self.shake_at(center, (radius / 1.5).min(2.0));
+        self.flash_light(crate::light::Light { volumetric: 1.0, ..crate::light::Light::point(center + Vec3::Y * 0.3, "#ffb469", 60.0 * radius, 8.0 + radius * 6.0) }, 0.12);
+        // Explosions can start fires on flammable things around them.
+        if self.blast_ignites {
+            for k in 0..6 {
+                let a = k as f32 * 1.047 + self.time;
+                let p = center + Vec3::new(a.cos(), 0.3 * (k as f32 - 2.5) / 2.5, a.sin()) * radius * 1.1;
+                self.ignite(p);
+            }
+        }
         self.dent(center, Vec3::ZERO, radius * 2.0, radius * 0.22);
         self.scorch(center, radius * 1.7);
         self.explode(center, radius * 4.5, 9.0);
@@ -1032,6 +1061,13 @@ impl World {
                 })
                 .fold(0.0f32, f32::max);
             let power = impulse / self.impact_resistance / (footprint * 4.0).max(1.0);
+            if power >= 0.1 {
+                for id in [a, b] {
+                    if self.body(id).is_some_and(|bd| bd.phys.is_some()) {
+                        self.post(Event::Impact { body: id, at: point, power });
+                    }
+                }
+            }
             for (id, sign) in [(a, -1.0), (b, 1.0)] {
                 let Some(bd) = self.body(id) else { continue };
                 if bd.stats.kind == Behavior::Metal && power > 0.4 {
@@ -1067,7 +1103,7 @@ impl World {
             return;
         }
         let loads: Vec<(BodyId, (f32, Vec3))> = self.loads.iter().map(|(k, v)| (*k, *v)).collect();
-        let mut cache = HashMap::new();
+        let mut cache = std::mem::take(&mut self.face_cache);
         let mut failed = Vec::new();
         for (id, (force, weighted)) in loads {
             let Some(b) = self.body(id) else { continue };
@@ -1079,11 +1115,18 @@ impl World {
                 failed.push((id, fail));
             }
         }
+        self.face_cache = cache;
         for (id, (anchor, at, verdict)) in failed {
             self.make_dynamic(id);
             match verdict {
-                NeckVerdict::Bends { yield_torque, max_bend, max_force } => self.hinge(id, anchor, at, yield_torque, max_bend, max_force),
-                _ => self.particles.emit(Preset::Dust, at, Vec3::Y, 10),
+                NeckVerdict::Bends { yield_torque, max_bend, max_force } => {
+                    self.hinge(id, anchor, at, yield_torque, max_bend, max_force);
+                    self.post(Event::Bent { body: id });
+                }
+                _ => {
+                    self.particles.emit(Preset::Dust, at, Vec3::Y, 10);
+                    self.post(Event::Collapsed { body: id });
+                }
             }
             self.unsettled.push(id);
         }
@@ -1092,10 +1135,15 @@ impl World {
     /// Keeps the number of dynamic bodies under `max_debris` by crumbling the smallest
     /// resting ones.
     pub(crate) fn limit_debris(&mut self) {
-        let hinged: HashSet<BodyId> = self.hinges.iter().map(|h| h.piece).collect();
+        // Bent pieces, jointed bodies (doors, ropes) and anything tagged "keep" are not debris.
+        let mut hinged: HashSet<BodyId> = self.hinges.iter().map(|h| h.piece).collect();
+        for info in self.joints.values() {
+            hinged.insert(info.a);
+            hinged.extend(info.b);
+        }
         let debris: Vec<(usize, BodyId)> = self
             .bodies()
-            .filter(|(id, b)| b.dynamic && b.phys.is_some() && !hinged.contains(id) && self.time - b.born > 3.0)
+            .filter(|(id, b)| b.dynamic && b.phys.is_some() && !hinged.contains(id) && !b.tags.contains_key("keep") && self.time - b.born > 3.0)
             .map(|(id, b)| (b.voxels, id))
             .collect();
         if debris.len() <= self.max_debris {

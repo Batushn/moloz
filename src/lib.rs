@@ -21,6 +21,15 @@ pub mod ui;
 pub mod controller;
 pub mod procgen;
 mod structure;
+pub mod query;
+pub mod events;
+pub mod joints;
+pub mod trigger;
+pub mod edit;
+mod fire;
+pub mod nav;
+pub mod debug;
+pub mod vox;
 
 /// Everything a game usually needs: `use moloz::prelude::*;`
 pub mod prelude {
@@ -36,8 +45,15 @@ pub mod prelude {
     pub use crate::scene::SceneFile;
     pub use crate::ui::Ui;
     pub use crate::volume::Volume;
-    pub use crate::physics::CharHandle;
+    pub use crate::physics::{CharHandle, JointKind, JointSpec};
+    pub use crate::query::{Query, SphereHit};
+    pub use crate::events::Event;
+    pub use crate::joints::{JointId, RopeId, RopeSpec};
+    pub use crate::trigger::{Trigger, TriggerId, TriggerShape};
+    pub use crate::nav::{Path, PathOptions};
     pub use crate::world::{Body, BodyId, CarveResult, RayHit, World};
     pub use anyhow::{anyhow, Result};
     pub use glam::{IVec3, Quat, UVec3, Vec2, Vec3};
 }
+#[cfg(test)]
+mod feature_tests;
