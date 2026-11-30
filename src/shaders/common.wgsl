@@ -38,7 +38,7 @@ struct Globals {
     gi: vec4f,               // probe grid size xyz, w = bounce strength (0 = GI off)
     gi_grid: vec4f,          // xyz = position of probe (0,0,0), w = spacing in metres
     gi_update: vec4f,        // rays per probe, probes updated every Nth frame, blend weight, 1 = update every probe
-    precip: vec4f,           // raindrops drawn, snowflakes drawn, unused, unused
+    precip: vec4f,           // raindrops drawn, snowflakes drawn, 1 = restart clouds, 1 = pixel-art mode
 }
 
 // Must match `LightGpu` in render.rs.

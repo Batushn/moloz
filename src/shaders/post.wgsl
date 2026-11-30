@@ -50,6 +50,10 @@ fn agx(c: vec3f) -> vec3f {
 // The anti-aliased image at a position in its own pixels (bilinear, so it also upscales
 // when `render_scale` < 1).
 fn hdr(px: vec2f) -> vec3f {
+    if g.precip.w > 0.5 {
+        // Pixel art: hard pixel edges when blowing the image up.
+        return textureLoad(t_hdr, clamp(vec2i(floor(px)), vec2i(0), vec2i(g.screen.xy) - 1), 0).rgb;
+    }
     return textureSampleLevel(t_hdr, lin, px * g.screen.zw, 0.0).rgb;
 }
 
@@ -119,7 +123,10 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     }
 
     if g.precip.x + g.precip.y > 0.0 {
-        let pr = textureSampleLevel(t_precip, lin, uv, 0.0);
+        var pr = textureSampleLevel(t_precip, lin, uv, 0.0);
+        if g.precip.w > 0.5 {
+            pr = textureLoad(t_precip, clamp(vec2i(floor(ip)), vec2i(0), vec2i(g.screen.xy) - 1), 0);
+        }
         color = color * (1.0 - pr.a) + pr.rgb;
     }
 
@@ -171,7 +178,9 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
 
     // Film grain: strongest in the mid-tones, different every frame.
     if g.style_c.w > 0.0 {
-        let n = hash13(vec3f(frag.xy, g.frame.z % 97.0)) + hash13(vec3f(frag.xy + 31.0, g.frame.z % 89.0)) - 1.0;
+        // In pixel-art mode the grain is per art pixel, not per screen pixel.
+        let gp = select(frag.xy, floor(ip), g.precip.w > 0.5);
+        let n = hash13(vec3f(gp, g.frame.z % 97.0)) + hash13(vec3f(gp + 31.0, g.frame.z % 89.0)) - 1.0;
         let mid = 1.0 - abs(luma(color) * 2.0 - 1.0);
         color *= 1.0 + n * 0.1 * g.style_c.w * (0.4 + mid);
     }

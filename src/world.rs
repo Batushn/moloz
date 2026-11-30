@@ -176,6 +176,8 @@ pub struct World {
     pub particles: Particles,
     /// Clouds, rain, snow, wind, lightning (`weather.rs`). Change it directly or blend with `set_weather`.
     pub weather: crate::weather::Weather,
+    /// Pixel-art sprites lit like voxels (`sprite.rs`).
+    pub sprites: crate::sprite::Sprites,
     pub(crate) weather_state: crate::weather::WeatherState,
     /// Structural mode: static bodies whose bottom (`pos.y`) is above this height are not
     /// anchored by their own bottom layer but must rest on (or hang from) other static
@@ -243,6 +245,7 @@ impl World {
             water: None,
             particles: Particles::default(),
             weather: crate::weather::Weather::default(),
+            sprites: Default::default(),
             weather_state: Default::default(),
             foundation_level: f32::NEG_INFINITY,
             impact_resistance: 900.0,
@@ -441,6 +444,19 @@ impl World {
         };
         self.bodies.insert(id, body);
         id
+    }
+
+    /// Forgets the occupancy stamp left by something that is gone.
+    pub(crate) fn ghost_stamps_push(&mut self, cells: CellBox) {
+        self.ghost_stamps.push(cells);
+    }
+
+    /// Keeps a dynamic body in its x-y plane (2.5D games): it moves only along x and y and
+    /// turns only about z.
+    pub fn lock_2d(&mut self, id: BodyId) {
+        if let Some(h) = self.body(id).and_then(|b| b.phys_handle()) {
+            self.physics.lock_2d(h);
+        }
     }
 
     pub fn is_ghost(&self, id: BodyId) -> bool {
@@ -1124,6 +1140,30 @@ impl World {
             body.stamp_pose = Some((body.pos, body.rot, body.revision));
             dirty.extend(body.last_stamp);
         }
+        // Sprites that cast shadows: a slab under their opaque pixels, re-made when they move
+        // a cell, change frame or turn round.
+        let cell = self.occupancy.voxel_size;
+        let sprites = &mut self.sprites;
+        let ids: Vec<crate::sprite::SpriteId> = sprites.iter().map(|(id, _)| id).collect();
+        for id in ids {
+            let s = sprites.get(id).expect("listed");
+            let on = s.shadow && s.visible;
+            let frame = sprites.frame(s);
+            let key = ((s.pos / cell).floor().as_ivec3(), frame, s.facing < 0.0);
+            if on && s.stamp_key == Some(key) {
+                continue;
+            }
+            if !on && s.last_stamp.is_none() {
+                continue;
+            }
+            dirty.extend(s.last_stamp);
+            let (cells, bx) = if on { sprite_cells(sprites, s, frame, &self.occupancy) } else { (Vec::new(), None) };
+            dirty.extend(bx);
+            let sm = sprites.get_mut(id).expect("listed");
+            sm.stamp_key = on.then_some(key);
+            sm.last_stamp = bx;
+            sm.stamp_cells = cells;
+        }
         if dirty.is_empty() {
             return;
         }
@@ -1145,6 +1185,14 @@ impl World {
                 }
             }
         }
+        for (_, s) in self.sprites.iter() {
+            let Some(bc) = s.last_stamp else { continue };
+            for &cells in &dirty {
+                if intersect(bc, cells).is_some() {
+                    self.occupancy.set_cells(&s.stamp_cells, cells);
+                }
+            }
+        }
         let t2 = std::time::Instant::now();
         let (boxes, cells): (usize, i64) = (dirty.len(), dirty.iter().map(|b| volume_of(*b)).sum());
         for cells in dirty {
@@ -1162,6 +1210,46 @@ impl World {
             );
         }
     }
+}
+
+/// Occupancy cells under a sprite's opaque pixels (a slab `depth` thick around its plane)
+/// and their bounding box.
+fn sprite_cells(sprites: &crate::sprite::Sprites, s: &crate::sprite::Sprite, frame: usize, occ: &Occupancy) -> (Vec<(IVec3, u8)>, Option<CellBox>) {
+    let sh = sprites.sheet(s.sheet);
+    let f = &sh.frames[frame];
+    let (corner, _) = sprites.card(s);
+    let px = sh.pixel * s.scale;
+    let cell = occ.voxel_size;
+    let layers = ((sh.depth / cell).round() as i32).max(1);
+    let z0 = ((s.pos.z - sh.depth * 0.5 - occ.origin.z) / cell).floor() as i32;
+    let mut cells: Vec<(IVec3, u8)> = Vec::new();
+    for y in 0..sh.height {
+        for x in 0..sh.width {
+            let m = f.mat[(y * sh.width + x) as usize];
+            if m == 0 {
+                continue;
+            }
+            let col = if s.facing < 0.0 { sh.width - 1 - x } else { x };
+            let p = corner + Vec3::new((col as f32 + 0.5) * px, (sh.height as f32 - y as f32 - 0.5) * px, 0.0);
+            let c = ((p - occ.origin) / cell).floor().as_ivec3();
+            for k in 0..layers {
+                cells.push((IVec3::new(c.x, c.y, z0 + k), m));
+            }
+        }
+    }
+    cells.sort_by_key(|(c, _)| (c.z, c.y, c.x));
+    cells.dedup_by_key(|(c, _)| *c);
+    let dims = occ.dims().as_ivec3();
+    cells.retain(|(c, _)| c.cmpge(IVec3::ZERO).all() && c.cmplt(dims).all());
+    if cells.is_empty() {
+        return (cells, None);
+    }
+    let (mut lo, mut hi) = (IVec3::MAX, IVec3::MIN);
+    for (c, _) in &cells {
+        lo = lo.min(*c);
+        hi = hi.max(*c);
+    }
+    (cells, Some((lo, hi)))
 }
 
 /// Cheap repeatable noise in 0..1 for a voxel position.

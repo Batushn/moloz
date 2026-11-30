@@ -170,6 +170,10 @@ pub struct Style {
     /// How many rain streaks / snow flakes are drawn (1 = full, 0 = none; splashes and wet
     /// surfaces stay).
     pub precipitation: f32,
+    /// Pixel-art mode: the 3D image is rendered this many pixels tall (e.g. 360) and blown up
+    /// with hard pixel edges; the camera does not jitter (TAA still smooths noise). 0 = off.
+    /// Overrides `render_scale`. The UI stays sharp.
+    pub pixel_height: f32,
     /// Debug view instead of the picture: 0 = off, 1 = lit scene without fog or haze,
     /// 2 = normals, 3 = volumetric fog light only, 4 = distance, 5 = global illumination only.
     pub debug: f32,
@@ -256,6 +260,7 @@ impl Default for Style {
             rt_reflections: 1.0,
             clouds: 1.0,
             precipitation: 1.0,
+            pixel_height: 0.0,
             debug: 0.0,
         }
     }

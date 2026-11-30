@@ -368,6 +368,18 @@ impl Physics {
         CharHandle(rb)
     }
 
+    /// Keeps a body in its x-y plane: no movement along z, rotation only about z.
+    pub fn lock_2d(&mut self, h: PhysHandle) {
+        let rb = &mut self.bodies[h.rb];
+        rb.set_enabled_translations(true, true, false, true);
+        rb.set_enabled_rotations(false, false, true, true);
+    }
+
+    /// Keeps a character in its x-y plane.
+    pub fn lock_character_2d(&mut self, h: CharHandle) {
+        self.bodies[h.0].set_enabled_translations(true, true, false, true);
+    }
+
     pub fn remove_character(&mut self, h: CharHandle) {
         self.bodies.remove(
             h.0,

@@ -105,7 +105,16 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
                 continue;
             }
             let li = light_at(j, p);
-            s += li.rgb * strength;
+            if li.w <= 0.0 {
+                continue;
+            }
+            var vis = 1.0;
+            if lights[j].color.w > 0.5 {
+                // Lights with shadows cast them through the fog too: beams cut by pillars
+                // and by whoever stands in them.
+                vis = visible(p, (lights[j].pos_range.xyz - p) / li.w, max(li.w - g.occ_origin.w * 2.0, 0.0), 1, 32);
+            }
+            s += li.rgb * strength * vis;
         }
         let step_transmit = exp(-dens * ds);
         light += transmit * s * tint * (1.0 - step_transmit);

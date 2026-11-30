@@ -1,0 +1,77 @@
+# Sprite format
+
+Pixel-art sprites for Moloz (`src/sprite.rs`), written as JSON text so they can be drawn
+and edited by hand or by an AI. Load with `world.load_sprite(path)`; check without a game
+with `cargo run --release --example sprite -- FILE.sprite.json OUT.png [SCALE]`.
+
+Sprites are lit by the world like voxels. Normal maps are generated, never drawn: a
+rounded "pillow" from each part's silhouette plus detail from the colours (darker swatches
+sit lower), rotated with the part.
+
+```jsonc
+{
+  "pixel": 0.046,           // metres per pixel in the world (default 0.05)
+  "canvas": [48, 48],       // frame size in pixels
+  "origin": [24, 46.5],     // pixel at the sprite's position (between the feet), from top-left
+  "depth": 0.3,             // shadow slab thickness in metres (default 0.3)
+  "outline": "k",           // optional: 1-pixel outline of this swatch around every frame
+  "bump": 0.8,              // shading detail in the normals (0 = silhouette only; default 1)
+  "round": 2.0,             // pixels from the edge to flat (bigger = rounder; default 2.5)
+  "palette": {              // one character per swatch; "." and " " are empty
+    "k": "#0b0c12",                                   // colour only
+    "s": { "color": "#c3ccd0", "rough": 0.25 },       // glossy
+    "l": { "color": "#3a3d44", "metal": 1.0, "rough": 0.35 },
+    "L": { "color": "#fff1c2", "glow": 8.0, "flat": true }, // emissive, normal straight out
+    "b": { "color": "#3060a0", "height": 1.0 }        // raised by a pixel in the height field
+  },
+  "parts": {                // rigged sprites: images drawn hanging down, facing right
+    "arm": { "pivot": [1.5, 0.5], "rows": ["pPp", "pPQ", "pPQ"] }
+  },
+  "bones": [                // a tree; the root has no parent and sits on the canvas
+    { "name": "hip", "at": [24, 29] },
+    { "name": "torso", "part": "torso", "parent": "hip", "at": [0, 0], "z": 3 },
+    { "name": "arm_f", "part": "arm", "parent": "torso", "at": [5.5, 1.5], "z": 6, "angle": 3 }
+  ],
+  "animations": {
+    "walk": { "preset": "walk", "frames": 8, "fps": 11 },
+    "wave": { "frames": 6, "fps": 8, "keys": { "arm_f": [[0, 0], [0.5, 140], [1, 0]] } },
+    "nod":  { "frames": 4, "keys": { "head": { "angle": [[0, 0], [0.5, -10]], "y": [[0, 0], [0.5, -1]] } } },
+    "blink": { "fps": 6, "drawn": [["..aa..", ".aaaa."], ["..aa..", ".a..a."]] },
+    "land": { "preset": "land", "frames": 4, "looping": false }
+  }
+}
+```
+
+- **parts**: `rows` top to bottom; `pivot` is where the part rotates and attaches (pixel
+  coordinates from its top-left, fractions allowed).
+- **bones**: `at` is the attachment point in the parent's part (or on the canvas for the
+  root, or relative to a part-less parent's position). `z` orders drawing (higher in
+  front). `angle` is the rest angle in degrees, counter-clockwise.
+- **animations**: `frames` evenly spaced over the loop (or over the run for `"looping":
+  false`); `keys` per bone are `[[time 0..1, degrees], …]` or `{ "angle", "x", "y" }`
+  tracks (pixels, y up), eased between keys and added to the `preset`. `amount` scales a
+  preset. `drawn` replaces the rig with whole hand-drawn frames (canvas-sized rows).
+- **presets** (`walk`, `run`, `idle`, `jump`, `fall`, `land`, `push`, `climb`, `caught`)
+  drive the standard bones: `hip` (root), `torso`, `head`, `arm_b`/`forearm_b`,
+  `arm_f`/`forearm_f`, `leg_b`/`shin_b`, `leg_f`/`shin_f`. Limbs hang down when drawn;
+  positive angles swing them forwards. Draw back limbs a shade darker (separate parts).
+
+Each swatch becomes a world material (`"sprite NAME KEY"`), so the palette's 255 entries
+are shared with voxel materials. Errors name the file, part, frame, row and column.
+
+In the game:
+
+```rust
+let hero = world.load_sprite("assets/hero.sprite.json")?;
+let me = world.add_sprite(hero, feet);          // a card in the x-y plane at z = feet.z
+world.sprites.play(me, "run");                  // keeps playing if already on it
+let s = world.sprites.get_mut(me).unwrap();
+s.pos = feet; s.facing = -1.0; s.speed = 1.3;   // mirrored, faster
+s.shadow = true;                                // stamped into occupancy: casts shadows
+world.sprites.finished(me);                     // a non-looping animation reached its end
+```
+
+Look: light sprites from in front of their plane (lamps over the walking line, a fill
+light near the character); light from behind only gives a rim. For crisp pixels, set
+`style.pixel_height` (e.g. 360) and size the camera so one art pixel is one render pixel:
+`visible height = 2 · distance · tan(fov / 2) = pixel_height · pixel`.

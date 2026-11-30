@@ -44,6 +44,9 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// More UI than this in one frame is silently dropped.
 const UI_MAX_VERTICES: usize = 60_000;
 const MAX_PARTICLES: usize = 40_000;
+const MAX_SPRITES: usize = 4096;
+/// Width of the sprite atlas in pixels (it grows in height).
+const ATLAS_W: u32 = 2048;
 const BLOOM_LEVELS: usize = 6;
 const ANA_LEVELS: usize = 5;
 const WATER_GRID: u32 = 256;
@@ -123,6 +126,24 @@ struct ParticleGpu {
     vel_life: [f32; 4],
     color: [f32; 4],
     params: [f32; 4],
+}
+
+/// Must match `Inst` in shaders/sprites.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SpriteGpu {
+    corner: [f32; 4],
+    size: [f32; 4],
+    rect: [f32; 4],
+    prev: [f32; 4],
+}
+
+/// The sprite atlas: every baked frame of every sheet, and where each one is.
+struct SpriteAtlas {
+    bind: wgpu::BindGroup,
+    /// Per sheet, per frame: top-left in the atlas.
+    rects: Vec<Vec<[u32; 2]>>,
+    revision: u32,
 }
 
 /// Must match `BodyU` in shaders/gbuffer.wgsl.
@@ -239,6 +260,7 @@ struct Layouts {
 
 struct Pipelines {
     gbuffer: wgpu::RenderPipeline,
+    sprites: wgpu::RenderPipeline,
     gi: wgpu::ComputePipeline,
     shelter: wgpu::ComputePipeline,
     clouds: wgpu::RenderPipeline,
@@ -302,6 +324,9 @@ pub struct Renderer {
     water_indices: wgpu::Buffer,
     water_index_count: u32,
     particle_buffer: wgpu::Buffer,
+    sprite_buffer: wgpu::Buffer,
+    sprite_layout: wgpu::BindGroupLayout,
+    atlas: Option<SpriteAtlas>,
     particle_scratch: Vec<(f32, ParticleGpu)>,
     ui_bind: wgpu::BindGroup,
     ui_buffer: wgpu::Buffer,
@@ -564,6 +589,7 @@ impl Renderer {
         let post_sh = shader("post", &[common, include_str!("shaders/post.wgsl")]);
         let ui_sh = shader("ui", &[common, include_str!("shaders/ui.wgsl")]);
         let gi_sh = shader("gi", &[common, include_str!("shaders/gi.wgsl")]);
+        let sprites_sh = shader("sprites", &[common, include_str!("shaders/sprites.wgsl")]);
         let clouds_sh = shader("clouds", &[common, include_str!("shaders/clouds.wgsl")]);
         let precip_sh = shader("precip", &[common, include_str!("shaders/precip.wgsl")]);
         let noise_sh = shader("noise", &[include_str!("shaders/noise.wgsl")]);
@@ -617,6 +643,7 @@ impl Renderer {
             exposure: layout("exposure", &[tex2d(0, FL), tex2d(1, NF)]),
             post: layout("post", &[tex2d(0, FL), tex2d(1, FL), tex2d(2, FL), tex2d(3, FL), tex2d(4, NF), tex2d(5, FL)]),
         };
+        let sprite_layout = layout("sprite atlas", &[tex2d(0, NF)]);
         let gi_layout = layout(
             "gi",
             &[wgpu::BindGroupLayoutEntry {
@@ -834,7 +861,33 @@ impl Renderer {
                 cache: None,
             })
         };
+        let gbuffer_targets = [
+            color(wgpu::TextureFormat::Rgba8Unorm, None),
+            color(HDR, None),
+            color(wgpu::TextureFormat::R32Float, None),
+            color(wgpu::TextureFormat::Rg16Float, None),
+        ];
         let pipes = Pipelines {
+            sprites: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("sprites"),
+                layout: Some(&pipeline_layout("sprites", &[&layouts.frame, &sprite_layout])),
+                vertex: wgpu::VertexState {
+                    module: &sprites_sh,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<SpriteGpu>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4],
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil: depth_state(true),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &sprites_sh, entry_point: Some("fs"), compilation_options: Default::default(), targets: &gbuffer_targets }),
+                multiview_mask: None,
+                cache: None,
+            }),
             gi: compute("gi", &gi_sh, "update", &[&layouts.frame, &gi_layout]),
             shelter: compute("shelter", &shelter_sh, "columns", &[&shelter_layout]),
             clouds: fullscreen("clouds", &clouds_sh, "fs", &layouts.clouds, &[color(HDR, None)]),
@@ -981,6 +1034,7 @@ impl Renderer {
         };
         let ui_buffer = vertex_buffer("ui", UI_MAX_VERTICES * std::mem::size_of::<UiVertex>());
         let particle_buffer = vertex_buffer("particles", MAX_PARTICLES * std::mem::size_of::<ParticleGpu>());
+        let sprite_buffer = vertex_buffer("sprites", MAX_SPRITES * std::mem::size_of::<SpriteGpu>());
         let cube = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("cube"), contents: bytemuck::cast_slice(&cube_vertices()), usage: wgpu::BufferUsages::VERTEX });
         let (grid, indices) = water_grid();
         let water_vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("water"), contents: bytemuck::cast_slice(&grid), usage: wgpu::BufferUsages::VERTEX });
@@ -1023,6 +1077,9 @@ impl Renderer {
             water_indices,
             water_index_count: indices.len() as u32,
             particle_buffer,
+            sprite_buffer,
+            sprite_layout,
+            atlas: None,
             particle_scratch: Vec::new(),
             ui_bind,
             ui_buffer,
@@ -1127,7 +1184,7 @@ impl Renderer {
 
     /// Re-creates the render targets if the output size or render scale changed.
     fn apply_scale(&mut self, scale: f32) {
-        let scale = scale.clamp(0.25, 1.0);
+        let scale = scale.clamp(0.1, 1.0);
         let size = (((self.output.0 as f32 * scale).round() as u32).max(1), ((self.output.1 as f32 * scale).round() as u32).max(1));
         self.scale = scale;
         if size != self.size {
@@ -1321,6 +1378,99 @@ impl Renderer {
         lights.len() as u32
     }
 
+    /// Re-packs the sprite atlas when sheets were added, then fills the sprite instances.
+    fn upload_sprites(&mut self, world: &mut World) -> u32 {
+        let sprites = &world.sprites;
+        if sprites.sheets().is_empty() {
+            return 0;
+        }
+        if self.atlas.as_ref().is_none_or(|a| a.revision != sprites.revision) {
+            // Shelf packing, one row of frames per sheet run.
+            let mut rects: Vec<Vec<[u32; 2]>> = Vec::new();
+            let (mut x, mut y, mut row_h) = (0u32, 0u32, 0u32);
+            for sh in sprites.sheets() {
+                let mut r = Vec::new();
+                for _ in &sh.frames {
+                    if x + sh.width > ATLAS_W {
+                        x = 0;
+                        y += row_h;
+                        row_h = 0;
+                    }
+                    r.push([x, y]);
+                    x += sh.width;
+                    row_h = row_h.max(sh.height);
+                }
+                rects.push(r);
+            }
+            let height = (y + row_h).max(1).next_power_of_two().min(8192);
+            let mut data = vec![0u8; (ATLAS_W * height * 4) as usize];
+            for (si, sh) in sprites.sheets().iter().enumerate() {
+                for (fi, f) in sh.frames.iter().enumerate() {
+                    let [ox, oy] = rects[si][fi];
+                    for py in 0..sh.height {
+                        if oy + py >= height {
+                            continue;
+                        }
+                        for px in 0..sh.width {
+                            let i = (py * sh.width + px) as usize;
+                            let o = (((oy + py) * ATLAS_W + ox + px) * 4) as usize;
+                            let n = f.normal[i];
+                            data[o] = (n[0] as i32 + 127).clamp(0, 254) as u8;
+                            data[o + 1] = (n[1] as i32 + 127).clamp(0, 254) as u8;
+                            data[o + 3] = f.mat[i];
+                        }
+                    }
+                }
+            }
+            if y + row_h > height {
+                log::warn!("sprite atlas is full; some frames will be missing");
+            }
+            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("sprite atlas"),
+                size: wgpu::Extent3d { width: ATLAS_W, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            self.queue.write_texture(
+                tex.as_image_copy(),
+                &data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ATLAS_W * 4), rows_per_image: Some(height) },
+                wgpu::Extent3d { width: ATLAS_W, height, depth_or_array_layers: 1 },
+            );
+            let bind = group(&self.device, "sprite atlas", &self.sprite_layout, &[&tex.create_view(&Default::default())]);
+            self.atlas = Some(SpriteAtlas { bind, rects, revision: sprites.revision });
+        }
+        let atlas = self.atlas.as_ref().expect("made above");
+        let mut list: Vec<SpriteGpu> = Vec::new();
+        for (_, s) in sprites.iter() {
+            if !s.visible || list.len() >= MAX_SPRITES {
+                continue;
+            }
+            let sh = sprites.sheet(s.sheet);
+            let frame = sprites.frame(s);
+            let (corner, size) = sprites.card(s);
+            let prev = corner + (s.prev_pos - s.pos);
+            let [ax, ay] = atlas.rects[s.sheet][frame];
+            list.push(SpriteGpu {
+                corner: corner.extend(if s.facing < 0.0 { -1.0 } else { 1.0 }).to_array(),
+                size: [size.x, size.y, sh.width as f32, sh.height as f32],
+                rect: [ax as f32, ay as f32, 0.0, 0.0],
+                prev: prev.extend(0.0).to_array(),
+            });
+        }
+        for (_, s) in world.sprites.iter_mut() {
+            s.prev_pos = s.pos;
+        }
+        if !list.is_empty() {
+            self.queue.write_buffer(&self.sprite_buffer, 0, bytemuck::cast_slice(&list));
+        }
+        list.len() as u32
+    }
+
     /// Fills the particle buffer, far to near so see-through smoke layers correctly.
     fn upload_particles(&mut self, world: &World, camera: &Camera) -> u32 {
         let cam = camera.pos;
@@ -1356,7 +1506,7 @@ impl Renderer {
     fn write_globals(&mut self, world: &World, camera: &Camera, time: f32, light_count: u32, taa: bool, fog_on: bool) -> Mat4 {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let view_proj = camera.view_proj(w / h);
-        let jitter = if taa { Vec2::new(halton(self.frame % 16 + 1, 2), halton(self.frame % 16 + 1, 3)) - 0.5 } else { Vec2::ZERO };
+        let jitter = if taa && world.style.pixel_height <= 0.0 { Vec2::new(halton(self.frame % 16 + 1, 2), halton(self.frame % 16 + 1, 3)) - 0.5 } else { Vec2::ZERO };
         let jittered = Mat4::from_translation(Vec3::new(jitter.x * 2.0 / w, jitter.y * 2.0 / h, 0.0)) * view_proj;
         let (env, style, occ) = (&world.env, &world.style, &world.occupancy);
         let rgb = |hex: &str, w: f32| {
@@ -1431,7 +1581,7 @@ impl Renderer {
             gi: [gi.dims.x as f32, gi.dims.y as f32, gi.dims.z as f32, if gi_on { style.gi } else { 0.0 }],
             gi_grid: gi.origin.extend(gi.spacing).to_array(),
             gi_update: [style.gi_rays.clamp(4.0, 64.0).round(), gi.period as f32, if warming { 1.0 / (self.gi_warm + 1) as f32 } else { 0.1 }, warming as u32 as f32],
-            precip: [precip(wt.rain, MAX_RAIN), precip(wt.snow, MAX_SNOW), (clouds_on && !self.clouds_were_on) as u32 as f32, 0.0],
+            precip: [precip(wt.rain, MAX_RAIN), precip(wt.snow, MAX_SNOW), (clouds_on && !self.clouds_were_on) as u32 as f32, (style.pixel_height > 0.0) as u32 as f32],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         view_proj
@@ -1443,8 +1593,9 @@ impl Renderer {
         if let Some(t) = &mut self.timer {
             t.collect();
         }
-        if (world.style.render_scale.clamp(0.25, 1.0) - self.scale).abs() > 1e-3 {
-            self.apply_scale(world.style.render_scale);
+        let wanted = if world.style.pixel_height > 0.0 { (world.style.pixel_height / self.output.1 as f32).clamp(0.1, 1.0) } else { world.style.render_scale.clamp(0.25, 1.0) };
+        if (wanted - self.scale).abs() > 1e-3 {
+            self.apply_scale(wanted);
         }
         let taa = world.style.taa > 0.5;
         if taa != self.taa_was_on {
@@ -1471,6 +1622,7 @@ impl Renderer {
         let light_count = self.upload_lights(world);
         lap(1, &mut cpu, &mut since);
         let particle_count = self.upload_particles(world, camera);
+        let sprite_count = self.upload_sprites(world);
         lap(2, &mut cpu, &mut since);
         let gi_on = world.style.gi > 0.0;
         if gi_on && !self.gi_was_on {
@@ -1566,6 +1718,13 @@ impl Renderer {
                 }
                 pass.set_bind_group(1, &gpu.bind, &[]);
                 pass.draw(0..36, 0..1);
+            }
+            if let (Some(atlas), true) = (&self.atlas, sprite_count > 0) {
+                pass.set_pipeline(&self.pipes.sprites);
+                pass.set_bind_group(0, frame_bind, &[]);
+                pass.set_bind_group(1, &atlas.bind, &[]);
+                pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
+                pass.draw(0..6, 0..sprite_count);
             }
         }
 

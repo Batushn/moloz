@@ -32,6 +32,7 @@ pub mod nav;
 pub mod debug;
 pub mod vox;
 pub mod weather;
+pub mod sprite;
 
 /// Everything a game usually needs: `use moloz::prelude::*;`
 pub mod prelude {
@@ -40,6 +41,7 @@ pub mod prelude {
     pub use crate::controller::FirstPerson;
     pub use crate::env::{Environment, Quality, Style, Water};
     pub use crate::weather::Weather;
+    pub use crate::sprite::{SheetId, SpriteDef, SpriteId};
     pub use crate::light::Light;
     pub use crate::particles::{Emitter, Particle, Preset};
     pub use crate::material::hex_to_linear;

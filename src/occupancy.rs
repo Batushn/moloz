@@ -177,6 +177,16 @@ impl Occupancy {
         }
     }
 
+    /// Writes single level-0 cells (material ids) that fall inside `clip` (sprite stamps).
+    pub fn set_cells(&mut self, cells: &[(IVec3, u8)], clip: CellBox) {
+        let (lo, hi) = clip;
+        for &(c, m) in cells {
+            if c.cmpge(lo).all() && c.cmple(hi).all() {
+                self.levels[0][idx(self.dims, c)] = m;
+            }
+        }
+    }
+
     /// Recomputes the coarse levels over `cells` and queues the region for GPU upload.
     pub fn finish(&mut self, cells: CellBox) {
         let (mut lo, mut hi) = cells;

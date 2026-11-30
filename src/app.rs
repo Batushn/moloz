@@ -412,6 +412,7 @@ impl Engine {
         self.update_shake(dt);
         let focus = self.camera.pos;
         self.world.update_weather(dt, focus);
+        self.world.sprites.update(dt * self.time_scale.max(0.0));
         let view = self.view_camera();
         self.world.debug.draw(&mut self.ui, &view, self.screen, dt);
         if self.show_stats {

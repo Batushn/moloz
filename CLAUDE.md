@@ -29,6 +29,7 @@ general enough for other games.
 | `src/physics.rs` | The only file that talks to rapier3d. |
 | `src/occupancy.rs` | World-wide solid/empty grid with mips, used for shadows and AO. |
 | `src/env.rs` | `Environment` (sun, sky, haze, volumetric fog), `Water`, `Style` (post-processing, GI, clouds and art knobs), `Quality` presets. |
+| `src/sprite.rs` | Pixel-art sprites from JSON (`docs/sprites.md`): generated normal maps, rigs, animation presets, baking; `world.sprites`, drawn into the G-buffer and stamped into occupancy. |
 | `src/weather.rs` | `Weather` (clouds, rain, snow, wind, lightning), `set_weather` blending, wetness and snow cover, splashes. |
 | `src/light.rs` | `Light`: point and spot lights, in `world.lights`. |
 | `src/particles.rs` | `Particles` (in `world.particles`): presets, `emit`, `chips`, emitters. Simulated in `World::step`. |
@@ -43,7 +44,8 @@ general enough for other games.
 | `src/procgen.rs` | Noise (`fbm2`, `ridge2`, `noise3`), `Rng`, shapes (`capsule`, `blob`, `cylinder`), `World::add_chunked` for huge terrain. |
 | `src/controller.rs` | `FirstPerson`: ready mouse-look/walk/sprint/crouch/jump/swim/fly character with carrying (E) and throwing, natural head bob (`head_bob`, `stepped`, `landed`); one `update` call per frame. |
 | `examples/viewer.rs` | Flies around a scene file: `scenes/demo.json` (plain), `scenes/cozy.json` (cozy diorama). The engine's own test bed. |
-| `.claude/skills/` | `moloz-new-game`, `moloz-verify`, `moloz-procgen`. |
+| `examples/sprite.rs` | Bakes a sprite file into a preview sheet (colours, normals, lit). |
+| `.claude/skills/` | `moloz-new-game`, `moloz-verify`, `moloz-procgen`, `moloz-sprites`. |
 
 ## Build, run, verify
 
@@ -146,6 +148,8 @@ In order (see the top of `render.rs`):
    says where its bricks are. GPU memory follows content, not bounding boxes, and new
    debris never creates textures.
 2. **G-buffer**: each body inside the view frustum is one draw call of its bounding box.
+   Sprites follow as instanced cards that read the sprite atlas (normal x, y and material
+   id per pixel, unfiltered) and write exactly what voxels write.
    The fragment shader walks the view ray through the body's bricks (empty ones in one
    step) and voxels. Writes colour + material id, normal, ray distance and depth. No meshes
    exist anywhere.
@@ -353,6 +357,13 @@ unless noted, all covered by `src/feature_tests.rs`.
   clouds drift with the wind, wind drives `particles.wind` while it blows, splashes land
   around the camera (`rain_lands_at`), lightning posts `Event::Lightning { at, distance }`
   (thunder after `distance / 343` s) and flashes the scene (`strike_lightning` by hand).
+- **Sprites** (`sprite.rs`, `docs/sprites.md`, skill `moloz-sprites`): `load_sprite`,
+  `add_sprite`, `sprites.play / finished / get_mut` (`pos`, `facing`, `speed`, `shadow`).
+  Shadow-casting sprites are stamped into the occupancy grid as a slab, so they shadow
+  lamps and cut light beams in fog. `style.pixel_height` renders a fixed-height image blown
+  up with hard pixels and no camera jitter. `world.lock_2d(body)` and
+  `physics.lock_character_2d` keep a 2.5D game in its plane. Lights with shadows also
+  shadow their volumetric beams.
 - **Player** (`controller.rs`): `FirstPerson` picks up dynamic bodies up to `max_carry` kg with
   E (`grab_key`), holds them with `drive_to`, throws with LMB (`threw` is true that frame;
   check `holding()` before firing a weapon). `interact_target` is the `interact`-tagged body
