@@ -191,7 +191,7 @@ pub enum Track {
 /// `torso`, `head`, `arm_b`/`forearm_b` (back arm), `arm_f`/`forearm_f`, `leg_b`/`shin_b`,
 /// `leg_f`/`shin_f`. Limbs are drawn hanging down; positive angles swing them forwards
 /// (towards +x, where the sprite faces).
-pub const PRESETS: &[&str] = &["idle", "walk", "run", "jump", "fall", "land", "push", "climb", "caught"];
+pub const PRESETS: &[&str] = &["idle", "walk", "run", "jump", "fall", "land", "push", "climb", "caught", "turn", "hang", "swing", "crouch", "sneak", "kneel", "wake", "look"];
 
 // ---------------------------------------------------------------- baked sheet
 
@@ -385,109 +385,194 @@ fn sample(keys: &[[f32; 2]], t: f32, looping: bool) -> f32 {
 }
 
 /// (angle in degrees, x, y offsets in pixels) of the standard bones for a preset at time `t`.
+/// Cycles (walk, run, sneak, idle, swing) run over t = 0..1; one-shots (land, climb, turn,
+/// kneel, wake, caught) go from their first pose to their last.
 fn preset_pose(name: &str, bone: &str, t: f32, k: f32) -> (f32, f32, f32) {
-    use std::f32::consts::TAU;
+    use std::f32::consts::{PI, TAU};
     let ph = t * TAU;
     let s = ph.sin();
     let c = ph.cos();
-    let (s2, c2) = ((ph + std::f32::consts::PI).sin(), (ph + std::f32::consts::PI).cos());
+    // Knee bend for a leg whose swing phase is `p`: the knee folds while the leg comes
+    // forward and is nearly straight on contact.
+    let knee = |p: f32, amount: f32, base: f32| -(base + amount * (p + 0.35).cos().max(0.0).powf(1.4));
+    let ease = |x: f32| x * x * (3.0 - 2.0 * x);
+    let e = ease(t.clamp(0.0, 1.0));
     let pose = match (name, bone) {
-        ("idle", "hip") => (0.0, 0.0, -0.5 + 0.5 * c),
-        ("idle", "torso") => (s * 1.0, 0.0, 0.0),
-        ("idle", "head") => (-s * 2.0, 0.0, 0.0),
-        ("idle", "arm_f") | ("idle", "arm_b") => (2.0 + s * 2.0, 0.0, 0.0),
-        ("idle", "forearm_f") | ("idle", "forearm_b") => (6.0, 0.0, 0.0),
+        ("idle", "hip") => (0.0, 0.0, -0.4 + 0.4 * c),
+        ("idle", "torso") => (0.8 * s, 0.0, 0.0),
+        ("idle", "head") => (-1.5 * s + 1.0 * (ph * 0.5).sin(), 0.0, 0.0),
+        ("idle", "arm_f") => (3.0 + 1.5 * s, 0.0, 0.0),
+        ("idle", "arm_b") => (2.0 - 1.5 * s, 0.0, 0.0),
+        ("idle", "forearm_f") | ("idle", "forearm_b") => (8.0 + 2.0 * s, 0.0, 0.0),
+        ("idle", "leg_f") => (3.0, 0.0, 0.0),
+        ("idle", "leg_b") => (-3.0, 0.0, 0.0),
 
-        ("walk", "hip") => (0.0, 0.0, -s.abs() * 1.0 + 0.5),
-        ("walk", "torso") => (-4.0, 0.0, 0.0),
-        ("walk", "head") => (3.0, 0.0, 0.0),
-        ("walk", "leg_f") => (s * 28.0, 0.0, 0.0),
-        ("walk", "shin_f") => (-(c.max(0.0)) * 40.0 - 4.0, 0.0, 0.0),
-        ("walk", "leg_b") => (s2 * 28.0, 0.0, 0.0),
-        ("walk", "shin_b") => (-(c2.max(0.0)) * 40.0 - 4.0, 0.0, 0.0),
-        ("walk", "arm_f") => (-s * 24.0, 0.0, 0.0),
-        ("walk", "forearm_f") => (14.0 + (-s).max(0.0) * 18.0, 0.0, 0.0),
-        ("walk", "arm_b") => (s * 24.0, 0.0, 0.0),
-        ("walk", "forearm_b") => (14.0 + s.max(0.0) * 18.0, 0.0, 0.0),
+        // Walk: contact (legs apart, lowest), passing (legs together, highest).
+        ("walk", "hip") => (0.0, 0.0, 0.7 - 1.5 * s.abs()),
+        ("walk", "torso") => (-3.0 + 1.2 * (2.0 * ph).cos(), 0.0, 0.0),
+        ("walk", "head") => (2.5 - 1.2 * (2.0 * ph).cos(), 0.0, 0.0),
+        ("walk", "leg_f") => (26.0 * s + 2.0, 0.0, 0.0),
+        ("walk", "shin_f") => (knee(ph, 40.0, 4.0), 0.0, 0.0),
+        ("walk", "leg_b") => (-26.0 * s + 2.0, 0.0, 0.0),
+        ("walk", "shin_b") => (knee(ph + PI, 40.0, 4.0), 0.0, 0.0),
+        ("walk", "arm_f") => (-22.0 * s + 2.0, 0.0, 0.0),
+        ("walk", "forearm_f") => (12.0 + 16.0 * (-s).max(0.0), 0.0, 0.0),
+        ("walk", "arm_b") => (22.0 * s + 2.0, 0.0, 0.0),
+        ("walk", "forearm_b") => (12.0 + 16.0 * s.max(0.0), 0.0, 0.0),
 
-        ("run", "hip") => (0.0, 0.0, -(s.abs()) * 2.0 + 1.0),
-        ("run", "torso") => (-13.0, 0.0, 0.0),
-        ("run", "head") => (9.0, 0.0, 0.0),
-        ("run", "leg_f") => (s * 48.0 + 6.0, 0.0, 0.0),
-        ("run", "shin_f") => (-(c.max(0.0)) * 85.0 - 12.0, 0.0, 0.0),
-        ("run", "leg_b") => (s2 * 48.0 + 6.0, 0.0, 0.0),
-        ("run", "shin_b") => (-(c2.max(0.0)) * 85.0 - 12.0, 0.0, 0.0),
-        ("run", "arm_f") => (-s * 50.0 + 5.0, 0.0, 0.0),
-        ("run", "forearm_f") => (75.0, 0.0, 0.0),
-        ("run", "arm_b") => (s * 50.0 + 5.0, 0.0, 0.0),
-        ("run", "forearm_b") => (75.0, 0.0, 0.0),
+        // Run: a flight phase at passing, strong knee drive, pumping arms.
+        ("run", "hip") => (0.0, 0.0, 1.8 - 2.8 * s.abs()),
+        ("run", "torso") => (-12.0 + 2.0 * (2.0 * ph).cos(), 0.0, 0.0),
+        ("run", "head") => (8.0 - 2.0 * (2.0 * ph).cos(), 0.0, 0.0),
+        ("run", "leg_f") => (46.0 * s + 10.0, 0.0, 0.0),
+        ("run", "shin_f") => (knee(ph, 95.0, 12.0), 0.0, 0.0),
+        ("run", "leg_b") => (-46.0 * s + 10.0, 0.0, 0.0),
+        ("run", "shin_b") => (knee(ph + PI, 95.0, 12.0), 0.0, 0.0),
+        ("run", "arm_f") => (-48.0 * s + 8.0, 0.0, 0.0),
+        ("run", "forearm_f") => (70.0 + 15.0 * (-s).max(0.0), 0.0, 0.0),
+        ("run", "arm_b") => (48.0 * s + 8.0, 0.0, 0.0),
+        ("run", "forearm_b") => (70.0 + 15.0 * s.max(0.0), 0.0, 0.0),
 
-        ("jump", "hip") => (0.0, 0.0, 0.0),
+        // Crouched: low, leaning, ready. Sneak walks like that.
+        ("crouch", "hip") | ("sneak", "hip") => (0.0, 0.0, -7.0 + if name == "sneak" { 0.6 - 1.2 * s.abs() } else { 0.4 * c }),
+        ("crouch", "torso") | ("sneak", "torso") => (-24.0, 0.0, 0.0),
+        ("crouch", "head") | ("sneak", "head") => (18.0, 0.0, 0.0),
+        ("crouch", "leg_f") => (68.0, 0.0, 0.0),
+        ("crouch", "shin_f") => (-112.0, 0.0, 0.0),
+        ("crouch", "leg_b") => (40.0, 0.0, 0.0),
+        ("crouch", "shin_b") => (-100.0, 0.0, 0.0),
+        ("sneak", "leg_f") => (55.0 + 22.0 * s, 0.0, 0.0),
+        ("sneak", "shin_f") => (-100.0 + 25.0 * (-s).max(0.0), 0.0, 0.0),
+        ("sneak", "leg_b") => (55.0 - 22.0 * s, 0.0, 0.0),
+        ("sneak", "shin_b") => (-100.0 + 25.0 * s.max(0.0), 0.0, 0.0),
+        ("crouch", "arm_f") | ("sneak", "arm_f") => (35.0 + if name == "sneak" { 8.0 * s } else { 0.0 }, 0.0, 0.0),
+        ("crouch", "arm_b") | ("sneak", "arm_b") => (20.0 - if name == "sneak" { 8.0 * s } else { 0.0 }, 0.0, 0.0),
+        ("crouch", "forearm_f") | ("crouch", "forearm_b") | ("sneak", "forearm_f") | ("sneak", "forearm_b") => (40.0, 0.0, 0.0),
+
+        // Jump: takes off with arms thrown up, knees tucking.
+        ("jump", "hip") => (0.0, 0.0, 0.5),
         ("jump", "torso") => (-6.0, 0.0, 0.0),
-        ("jump", "leg_f") => (55.0, 0.0, 1.0),
-        ("jump", "shin_f") => (-75.0, 0.0, 0.0),
-        ("jump", "leg_b") => (-12.0, 0.0, 0.0),
-        ("jump", "shin_b") => (-35.0, 0.0, 0.0),
-        ("jump", "arm_f") => (140.0 + s * 4.0, 0.0, 0.0),
-        ("jump", "forearm_f") => (15.0, 0.0, 0.0),
-        ("jump", "arm_b") => (-40.0, 0.0, 0.0),
-        ("jump", "forearm_b") => (30.0, 0.0, 0.0),
+        ("jump", "head") => (4.0, 0.0, 0.0),
+        ("jump", "leg_f") => (50.0 + 6.0 * t, 0.0, 0.0),
+        ("jump", "shin_f") => (-70.0 - 10.0 * t, 0.0, 0.0),
+        ("jump", "leg_b") => (-15.0, 0.0, 0.0),
+        ("jump", "shin_b") => (-40.0, 0.0, 0.0),
+        ("jump", "arm_f") => (135.0 + 8.0 * t, 0.0, 0.0),
+        ("jump", "forearm_f") => (20.0, 0.0, 0.0),
+        ("jump", "arm_b") => (-35.0, 0.0, 0.0),
+        ("jump", "forearm_b") => (35.0, 0.0, 0.0),
 
-        ("fall", "torso") => (3.0, 0.0, 0.0),
-        ("fall", "head") => (-6.0, 0.0, 0.0),
-        ("fall", "leg_f") => (22.0 + s * 6.0, 0.0, 0.0),
-        ("fall", "shin_f") => (-30.0, 0.0, 0.0),
-        ("fall", "leg_b") => (-8.0 - s * 6.0, 0.0, 0.0),
-        ("fall", "shin_b") => (-15.0, 0.0, 0.0),
-        ("fall", "arm_f") => (100.0 + s * 12.0, 0.0, 0.0),
-        ("fall", "forearm_f") => (20.0, 0.0, 0.0),
-        ("fall", "arm_b") => (-100.0 - s * 12.0, 0.0, 0.0),
-        ("fall", "forearm_b") => (-20.0, 0.0, 0.0),
+        ("fall", "torso") => (2.0, 0.0, 0.0),
+        ("fall", "head") => (-8.0, 0.0, 0.0),
+        ("fall", "leg_f") => (25.0 + 8.0 * s, 0.0, 0.0),
+        ("fall", "shin_f") => (-35.0 - 8.0 * c, 0.0, 0.0),
+        ("fall", "leg_b") => (-8.0 - 8.0 * s, 0.0, 0.0),
+        ("fall", "shin_b") => (-18.0 + 6.0 * c, 0.0, 0.0),
+        ("fall", "arm_f") => (105.0 + 14.0 * s, 0.0, 0.0),
+        ("fall", "forearm_f") => (25.0, 0.0, 0.0),
+        ("fall", "arm_b") => (-105.0 - 14.0 * s, 0.0, 0.0),
+        ("fall", "forearm_b") => (-25.0, 0.0, 0.0),
 
-        // Landing: a squash that springs back over the animation.
-        ("land", "hip") => (0.0, 0.0, -3.0 * (1.0 - t)),
-        ("land", "torso") => (-18.0 * (1.0 - t), 0.0, 0.0),
-        ("land", "head") => (10.0 * (1.0 - t), 0.0, 0.0),
-        ("land", "leg_f") => (40.0 * (1.0 - t), 0.0, 0.0),
-        ("land", "shin_f") => (-70.0 * (1.0 - t), 0.0, 0.0),
-        ("land", "leg_b") => (25.0 * (1.0 - t), 0.0, 0.0),
-        ("land", "shin_b") => (-60.0 * (1.0 - t), 0.0, 0.0),
-        ("land", "arm_f") => (30.0 * (1.0 - t), 0.0, 0.0),
-        ("land", "arm_b") => (-20.0 * (1.0 - t), 0.0, 0.0),
+        // Landing: absorbs the fall, then springs back.
+        ("land", "hip") => (0.0, 0.0, -4.0 * (1.0 - e)),
+        ("land", "torso") => (-20.0 * (1.0 - e), 0.0, 0.0),
+        ("land", "head") => (12.0 * (1.0 - e), 0.0, 0.0),
+        ("land", "leg_f") => (45.0 * (1.0 - e), 0.0, 0.0),
+        ("land", "shin_f") => (-80.0 * (1.0 - e), 0.0, 0.0),
+        ("land", "leg_b") => (30.0 * (1.0 - e), 0.0, 0.0),
+        ("land", "shin_b") => (-70.0 * (1.0 - e), 0.0, 0.0),
+        ("land", "arm_f") => (40.0 * (1.0 - e), 0.0, 0.0),
+        ("land", "arm_b") => (-30.0 * (1.0 - e), 0.0, 0.0),
+        ("land", "forearm_f") | ("land", "forearm_b") => (30.0 * (1.0 - e), 0.0, 0.0),
 
-        ("push", "hip") => (0.0, -1.0, -1.0 - s.abs() * 0.5),
-        ("push", "torso") => (-32.0, 0.0, 0.0),
-        ("push", "head") => (22.0, 0.0, 0.0),
-        ("push", "leg_f") => (s * 16.0 + 14.0, 0.0, 0.0),
-        ("push", "shin_f") => (-(c.max(0.0)) * 30.0 - 20.0, 0.0, 0.0),
-        ("push", "leg_b") => (s2 * 16.0 - 14.0, 0.0, 0.0),
-        ("push", "shin_b") => (-(c2.max(0.0)) * 30.0 - 10.0, 0.0, 0.0),
-        ("push", "arm_f") => (100.0, 0.0, 0.0),
+        // Turning at speed: plants the front foot and leans back.
+        ("turn", "hip") => (0.0, 0.0, -2.0 * (t * PI).sin()),
+        ("turn", "torso") => (16.0 * (t * PI).sin(), 0.0, 0.0),
+        ("turn", "head") => (-8.0 * (t * PI).sin(), 0.0, 0.0),
+        ("turn", "leg_f") => (38.0, 0.0, 0.0),
+        ("turn", "shin_f") => (-6.0, 0.0, 0.0),
+        ("turn", "leg_b") => (-20.0, 0.0, 0.0),
+        ("turn", "shin_b") => (-45.0, 0.0, 0.0),
+        ("turn", "arm_f") => (-40.0 + 70.0 * e, 0.0, 0.0),
+        ("turn", "arm_b") => (60.0 - 50.0 * e, 0.0, 0.0),
+        ("turn", "forearm_f") | ("turn", "forearm_b") => (35.0, 0.0, 0.0),
+
+        ("push", "hip") => (0.0, -1.0, -1.5 - 0.6 * s.abs()),
+        ("push", "torso") => (-30.0, 0.0, 0.0),
+        ("push", "head") => (20.0, 0.0, 0.0),
+        ("push", "leg_f") => (18.0 * s + 16.0, 0.0, 0.0),
+        ("push", "shin_f") => (knee(ph, 35.0, 18.0), 0.0, 0.0),
+        ("push", "leg_b") => (-18.0 * s - 14.0, 0.0, 0.0),
+        ("push", "shin_b") => (knee(ph + PI, 35.0, 8.0), 0.0, 0.0),
+        ("push", "arm_f") => (98.0 + 3.0 * s, 0.0, 0.0),
         ("push", "forearm_f") => (-25.0, 0.0, 0.0),
-        ("push", "arm_b") => (95.0, 0.0, 0.0),
+        ("push", "arm_b") => (94.0 - 3.0 * s, 0.0, 0.0),
         ("push", "forearm_b") => (-20.0, 0.0, 0.0),
 
-        // Climbing onto a ledge (not looping): hang, pull up, knee over, stand.
-        ("climb", "hip") => (0.0, 0.0, (t * 3.0).min(1.0) * 4.0 - 4.0),
-        ("climb", "torso") => (-25.0 * (t * std::f32::consts::PI).sin(), 0.0, 0.0),
-        ("climb", "arm_f") | ("climb", "arm_b") => (170.0 - 150.0 * t, 0.0, 0.0),
-        ("climb", "forearm_f") | ("climb", "forearm_b") => (-10.0 - 60.0 * (t * std::f32::consts::PI).sin(), 0.0, 0.0),
-        ("climb", "leg_f") => (80.0 * (t * std::f32::consts::PI).sin(), 0.0, 0.0),
-        ("climb", "shin_f") => (-90.0 * (t * std::f32::consts::PI).sin(), 0.0, 0.0),
-        ("climb", "leg_b") => (-10.0 + 20.0 * t, 0.0, 0.0),
-        ("climb", "shin_b") => (-30.0 * (t * std::f32::consts::PI).sin(), 0.0, 0.0),
+        // Hanging from a rope or an edge; swinging pumps the legs.
+        ("hang", "arm_f") | ("hang", "arm_b") | ("swing", "arm_f") | ("swing", "arm_b") => (172.0, 0.0, 0.0),
+        ("hang", "forearm_f") | ("hang", "forearm_b") | ("swing", "forearm_f") | ("swing", "forearm_b") => (-6.0, 0.0, 0.0),
+        ("hang", "torso") => (2.0 * s, 0.0, 0.0),
+        ("hang", "leg_f") => (6.0 + 6.0 * s, 0.0, 0.0),
+        ("hang", "leg_b") => (-4.0 - 6.0 * s, 0.0, 0.0),
+        ("hang", "shin_f") | ("hang", "shin_b") => (-12.0, 0.0, 0.0),
+        ("swing", "torso") => (-6.0 * s, 0.0, 0.0),
+        ("swing", "leg_f") => (30.0 * s + 15.0, 0.0, 0.0),
+        ("swing", "shin_f") => (-40.0 - 30.0 * s.max(0.0), 0.0, 0.0),
+        ("swing", "leg_b") => (30.0 * s + 5.0, 0.0, 0.0),
+        ("swing", "shin_b") => (-30.0 - 30.0 * s.max(0.0), 0.0, 0.0),
 
-        // Caught: arms up, then down on the knees.
-        ("caught", "hip") => (0.0, 0.0, -6.0 * t),
-        ("caught", "torso") => (8.0 * t, 0.0, 0.0),
-        ("caught", "head") => (-15.0 * t, 0.0, 0.0),
-        ("caught", "arm_f") => (160.0 * (1.0 - t), 0.0, 0.0),
-        ("caught", "arm_b") => (-160.0 * (1.0 - t) + 160.0 * (1.0 - t) * 0.0, 0.0, 0.0),
-        ("caught", "forearm_f") | ("caught", "forearm_b") => (20.0, 0.0, 0.0),
-        ("caught", "leg_f") => (85.0 * t, 0.0, 0.0),
-        ("caught", "shin_f") => (-95.0 * t, 0.0, 0.0),
-        ("caught", "leg_b") => (-20.0 * t, 0.0, 0.0),
-        ("caught", "shin_b") => (-110.0 * t, 0.0, 0.0),
+        ("climb", "hip") => (0.0, 0.0, (t * 3.0).min(1.0) * 4.0 - 4.0),
+        ("climb", "torso") => (-25.0 * (t * PI).sin(), 0.0, 0.0),
+        ("climb", "head") => (10.0 * (t * PI).sin(), 0.0, 0.0),
+        ("climb", "arm_f") | ("climb", "arm_b") => (170.0 - 150.0 * e, 0.0, 0.0),
+        ("climb", "forearm_f") | ("climb", "forearm_b") => (-10.0 - 60.0 * (t * PI).sin(), 0.0, 0.0),
+        ("climb", "leg_f") => (85.0 * (t * PI).sin(), 0.0, 0.0),
+        ("climb", "shin_f") => (-95.0 * (t * PI).sin(), 0.0, 0.0),
+        ("climb", "leg_b") => (-10.0 + 20.0 * e, 0.0, 0.0),
+        ("climb", "shin_b") => (-35.0 * (t * PI).sin(), 0.0, 0.0),
+
+        // Kneel (to pick up, to eat): down onto one knee, hands come to the mouth.
+        ("kneel", "hip") => (0.0, 0.0, -10.0 * e),
+        ("kneel", "torso") => (-18.0 * e + 8.0 * ease(((t - 0.6) / 0.4).clamp(0.0, 1.0)), 0.0, 0.0),
+        ("kneel", "head") => (10.0 * e, 0.0, 0.0),
+        ("kneel", "leg_f") => (85.0 * e, 0.0, 0.0),
+        ("kneel", "shin_f") => (-95.0 * e, 0.0, 0.0),
+        ("kneel", "leg_b") => (-5.0 * e, 0.0, 0.0),
+        ("kneel", "shin_b") => (-115.0 * e, 0.0, 0.0),
+        ("kneel", "arm_f") => (55.0 * e + 40.0 * ease(((t - 0.6) / 0.4).clamp(0.0, 1.0)), 0.0, 0.0),
+        ("kneel", "forearm_f") => (40.0 * e + 80.0 * ease(((t - 0.6) / 0.4).clamp(0.0, 1.0)), 0.0, 0.0),
+        ("kneel", "arm_b") => (35.0 * e, 0.0, 0.0),
+        ("kneel", "forearm_b") => (50.0 * e, 0.0, 0.0),
+
+        // Getting up from the ground: curled, onto a knee, up, a stagger.
+        ("wake", "hip") => (0.0, 0.0, -14.0 * (1.0 - e)),
+        ("wake", "torso") => (-55.0 * (1.0 - e) + 5.0 * (t * TAU * 1.5).sin() * (1.0 - t), 0.0, 0.0),
+        ("wake", "head") => (30.0 * (1.0 - e) - 6.0 * (t * TAU).sin() * (1.0 - t), 0.0, 0.0),
+        ("wake", "leg_f") => (95.0 * (1.0 - e), 0.0, 0.0),
+        ("wake", "shin_f") => (-125.0 * (1.0 - e), 0.0, 0.0),
+        ("wake", "leg_b") => (70.0 * (1.0 - e), 0.0, 0.0),
+        ("wake", "shin_b") => (-130.0 * (1.0 - e), 0.0, 0.0),
+        ("wake", "arm_f") => (60.0 * (1.0 - e) + 10.0 * (t * PI).sin(), 0.0, 0.0),
+        ("wake", "arm_b") => (40.0 * (1.0 - e), 0.0, 0.0),
+        ("wake", "forearm_f") | ("wake", "forearm_b") => (30.0 * (1.0 - e), 0.0, 0.0),
+
+        // Looking around while idle: the head tilts up, then over the shoulder.
+        ("look", "head") => (18.0 * (t * PI).sin().powi(2) - 10.0 * (t * TAU).sin().max(0.0), 0.0, 0.0),
+        ("look", "torso") => (3.0 * (t * PI).sin(), 0.0, 0.0),
+        ("look", "arm_f") | ("look", "arm_b") => (3.0, 0.0, 0.0),
+        ("look", "forearm_f") | ("look", "forearm_b") => (8.0, 0.0, 0.0),
+
+        ("caught", "hip") => (0.0, 0.0, -7.0 * e),
+        ("caught", "torso") => (10.0 * e, 0.0, 0.0),
+        ("caught", "head") => (-18.0 * e, 0.0, 0.0),
+        ("caught", "arm_f") => (150.0 * (1.0 - e) + 10.0, 0.0, 0.0),
+        ("caught", "arm_b") => (-120.0 * (1.0 - e), 0.0, 0.0),
+        ("caught", "forearm_f") | ("caught", "forearm_b") => (25.0, 0.0, 0.0),
+        ("caught", "leg_f") => (85.0 * e, 0.0, 0.0),
+        ("caught", "shin_f") => (-95.0 * e, 0.0, 0.0),
+        ("caught", "leg_b") => (-20.0 * e, 0.0, 0.0),
+        ("caught", "shin_b") => (-110.0 * e, 0.0, 0.0),
         _ => (0.0, 0.0, 0.0),
     };
     (pose.0 * k, pose.1 * k, pose.2 * k)
@@ -742,6 +827,10 @@ pub struct Sprite {
     pub shadow: bool,
     /// Animation speed multiplier.
     pub speed: f32,
+    /// Degrees the card leans about the sprite's position (counter-clockwise), e.g. into a run.
+    pub tilt: f32,
+    /// Scale of the card about the sprite's position: (1, 1) as drawn; (1.1, 0.85) squashed.
+    pub squash: Vec2,
     pub(crate) anim: usize,
     /// Seconds into the current animation (set it to start a sprite part-way through).
     pub time: f32,
@@ -781,7 +870,7 @@ impl Sprites {
         self.next += 1;
         self.list.insert(
             id,
-            Sprite { sheet, pos, facing: 1.0, scale: 1.0, visible: true, shadow: true, speed: 1.0, anim: 0, time: 0.0, prev_pos: pos, last_stamp: None, stamp_key: None, stamp_cells: Vec::new() },
+            Sprite { sheet, pos, facing: 1.0, scale: 1.0, visible: true, shadow: true, speed: 1.0, tilt: 0.0, squash: Vec2::ONE, anim: 0, time: 0.0, prev_pos: pos, last_stamp: None, stamp_key: None, stamp_cells: Vec::new() },
         );
         id
     }

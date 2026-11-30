@@ -375,6 +375,11 @@ impl Physics {
         rb.set_enabled_rotations(false, false, true, true);
     }
 
+    /// Scales gravity for a character (snappier falls, floaty apexes).
+    pub fn set_character_gravity_scale(&mut self, h: CharHandle, scale: f32) {
+        self.bodies[h.0].set_gravity_scale(scale, true);
+    }
+
     /// Keeps a character in its x-y plane.
     pub fn lock_character_2d(&mut self, h: CharHandle) {
         self.bodies[h.0].set_enabled_translations(true, true, false, true);

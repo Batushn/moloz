@@ -51,10 +51,14 @@ sit lower), rotated with the part.
   false`); `keys` per bone are `[[time 0..1, degrees], …]` or `{ "angle", "x", "y" }`
   tracks (pixels, y up), eased between keys and added to the `preset`. `amount` scales a
   preset. `drawn` replaces the rig with whole hand-drawn frames (canvas-sized rows).
-- **presets** (`walk`, `run`, `idle`, `jump`, `fall`, `land`, `push`, `climb`, `caught`)
-  drive the standard bones: `hip` (root), `torso`, `head`, `arm_b`/`forearm_b`,
+- **presets** drive the standard bones: `hip` (root), `torso`, `head`, `arm_b`/`forearm_b`,
   `arm_f`/`forearm_f`, `leg_b`/`shin_b`, `leg_f`/`shin_f`. Limbs hang down when drawn;
   positive angles swing them forwards. Draw back limbs a shade darker (separate parts).
+  Movement: `idle`, `walk` (contact and passing poses, knees bend), `run` (with a flight
+  phase), `turn` (skid), `sneak`, `crouch`, `push`, `jump`, `fall`, `land`, `climb`,
+  `hang`, `swing` (on a rope or vine). Moments: `caught`, `kneel`, `wake` (getting up from
+  lying down), `look` (glancing around when idle). Give walk 16 frames and run 12 for
+  smooth contact poses.
 
 Each swatch becomes a world material (`"sprite NAME KEY"`), so the palette's 255 entries
 are shared with voxel materials. Errors name the file, part, frame, row and column.
@@ -68,6 +72,8 @@ world.sprites.play(me, "run");                  // keeps playing if already on i
 let s = world.sprites.get_mut(me).unwrap();
 s.pos = feet; s.facing = -1.0; s.speed = 1.3;   // mirrored, faster
 s.shadow = true;                                // stamped into occupancy: casts shadows
+s.tilt = 6.0;                                   // degrees, about `pos` (lean into speed)
+s.squash = Vec2::new(1.1, 0.9);                 // scale about `pos` (landing squash)
 world.sprites.finished(me);                     // a non-looping animation reached its end
 ```
 

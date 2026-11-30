@@ -30,7 +30,7 @@ general enough for other games.
 | `src/occupancy.rs` | World-wide solid/empty grid with mips, used for shadows and AO. |
 | `src/env.rs` | `Environment` (sun, sky, haze, volumetric fog), `Water`, `Style` (post-processing, GI, clouds and art knobs), `Quality` presets. |
 | `src/sprite.rs` | Pixel-art sprites from JSON (`docs/sprites.md`): generated normal maps, rigs, animation presets, baking; `world.sprites`, drawn into the G-buffer and stamped into occupancy. |
-| `src/side.rs` | `SideScroller`: ready 2.5D character (walk, run, coyote jump, ledge climb, push `pushable` bodies) drawn as a sprite. |
+| `src/side.rs` | `SideScroller`: ready 2.5D character drawn as a sprite. Inside-like feel: momentum (`accel`/`brake`, `air_control`), turn skid, variable jump with lighter apex and heavier fall, coyote time, lean into speed and landing squash, footstep dust, crouch/sneak (Ctrl), ledge climb (not onto bodies tagged `noclimb`), push `pushable` bodies, landing tiers (`landed`, `fell_to_death` past `fatal_fall`), `SideMode::Script` for ropes and cut scenes. |
 | `src/font5.rs` | 5×9 pixel font (Latin, Turkish, Cyrillic) for signs built from voxels: `font5::pixels(text)`. |
 | `src/weather.rs` | `Weather` (clouds, rain, snow, wind, lightning), `set_weather` blending, wetness and snow cover, splashes. |
 | `src/light.rs` | `Light`: point and spot lights, in `world.lights`. |
@@ -365,10 +365,14 @@ unless noted, all covered by `src/feature_tests.rs`.
   `add_sprite`, `sprites.play / finished / get_mut` (`pos`, `facing`, `speed`, `shadow`).
   Shadow-casting sprites are stamped into the occupancy grid as a slab, so they shadow
   lamps and cut light beams in fog. `style.pixel_height` renders a fixed-height image blown
-  up with hard pixels and no camera jitter. `world.lock_2d(body)` and
+  up with hard pixels and no camera jitter. Sprites take `tilt` (degrees) and `squash`
+  (scale), both about `pos`. `world.lock_2d(body)` and
   `physics.lock_character_2d` keep a 2.5D game in its plane; `SideScroller` (`side.rs`)
   is a complete 2.5D character. Lights with shadows also shadow their volumetric beams
   (only where they add visible light; same for surface shadow rays).
+- **Big fine-voxel worlds**: `World::with_cells(voxel, origin, size, cell)` sets up the
+  occupancy grid with cells coarser than the voxels from the start (glix: 5 cm voxels,
+  20 cm cells over 150 m).
 - **Cinematic** (`Style`): `dof` + `focus` (depth of field; set `focus` to the distance of
   what matters, e.g. the gameplay plane), `letterbox` (2.39), `camera.roll`.
 - **Player** (`controller.rs`): `FirstPerson` picks up dynamic bodies up to `max_carry` kg with

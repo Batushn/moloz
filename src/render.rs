@@ -137,6 +137,8 @@ struct SpriteGpu {
     size: [f32; 4],
     rect: [f32; 4],
     prev: [f32; 4],
+    /// Pivot x, y (the sprite position), squash x, y.
+    xform: [f32; 4],
 }
 
 /// The sprite atlas: every baked frame of every sheet, and where each one is.
@@ -879,7 +881,7 @@ impl Renderer {
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: std::mem::size_of::<SpriteGpu>() as u64,
                         step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4],
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4],
                     })],
                 },
                 primitive: Default::default(),
@@ -1459,8 +1461,9 @@ impl Renderer {
             list.push(SpriteGpu {
                 corner: corner.extend(if s.facing < 0.0 { -1.0 } else { 1.0 }).to_array(),
                 size: [size.x, size.y, sh.width as f32, sh.height as f32],
-                rect: [ax as f32, ay as f32, 0.0, 0.0],
+                rect: [ax as f32, ay as f32, s.tilt.to_radians(), 0.0],
                 prev: prev.extend(0.0).to_array(),
+                xform: [s.pos.x, s.pos.y, s.squash.x, s.squash.y],
             });
         }
         for (_, s) in world.sprites.iter_mut() {

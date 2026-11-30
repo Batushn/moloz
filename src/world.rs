@@ -227,6 +227,15 @@ pub struct World {
 impl World {
     /// `voxel_size` is in metres (Teardown uses 0.1). The occupancy grid covers
     /// `occupancy_dims` voxels starting at `occupancy_origin`; nothing outside it casts shadows.
+    /// A world whose occupancy grid (shadows, AO, GI) covers `size` metres from `origin` with
+    /// cells `cell` metres wide, for big scenes of fine voxels (no full-resolution grid is
+    /// ever allocated, unlike `new` followed by `set_occupancy_cell`).
+    pub fn with_cells(voxel_size: f32, origin: Vec3, size: Vec3, cell: f32) -> Self {
+        let mut w = Self::new(voxel_size, origin, UVec3::splat(16));
+        w.occupancy = Occupancy::new(origin, cell, (size / cell).ceil().as_uvec3());
+        w
+    }
+
     pub fn new(voxel_size: f32, occupancy_origin: Vec3, occupancy_dims: UVec3) -> Self {
         Self {
             voxel_size,

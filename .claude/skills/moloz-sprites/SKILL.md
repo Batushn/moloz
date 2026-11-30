@@ -40,7 +40,10 @@ hand-drawn).
 - `world.load_sprite`, `world.add_sprite(sheet, pos)`, `world.sprites.play(id, "walk")`,
   set `pos` / `facing` / `speed` each frame; the engine advances animation time.
 - `SideScroller::spawn(world, sheet, feet, SideConfig { .. })` + `update(engine, dt)` is a
-  complete 2.5D character using the preset animation names.
+  complete 2.5D character using the preset animation names (momentum, turn skid, variable
+  jump, lean, landing squash, footstep dust, crouch/sneak, ledge climb, push). Its
+  `SideMode::Script` hands the body to game code (`set_feet`, `play`) for ropes and cut
+  scenes. Rig the sprite with every preset it may play (see `../games/glix/assets/gen.py`).
 - Generating sprites from code is often easier than typing rows: see
   `../games/siginak/assets/gen.py` (shape helpers writing the JSON; a hand-drawn head).
 - Sprites are cards in the x-y plane: a 2.5D game keeps its gameplay at z = 0 and the
