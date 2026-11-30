@@ -43,8 +43,13 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     }
 
     // Short rays (looking at something close) need fewer samples.
-    let steps = i32(clamp(max_d / 4.0, 6.0, 14.0));
-    let jitter = ign(frag.xy);
+    let steps = i32(clamp(max_d / 2.5, 8.0, 20.0));
+    // Ordered 4×4 dither, shifted every frame: an even pattern that the blur in
+    // composite.wgsl and TAA smooth away, instead of random speckle.
+    let b = vec2u(frag.xy) % 4u;
+    let bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    var bv = bayer;
+    let jitter = fract((bv[b.y * 4u + b.x] + 0.5) / 16.0 + g.frame.z * 0.618034);
     let L = g.to_sun.xyz;
     let phase_sun = phase_hg(dot(rd, L), select(g.fog.z, 0.3, under));
     let flat_ambient = sky_irradiance(vec3f(0.0, 1.0, 0.0)) * 0.3;

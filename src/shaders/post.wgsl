@@ -78,8 +78,11 @@ fn lens_flare(uv: vec2f, exposure: f32) -> vec3f {
         sum += max(textureSampleLevel(t_bloom_low, lin, p, 0.0).rgb - vec3f(threshold), vec3f(0.0)) * w * tint;
     }
     let to_center = vec2f(0.5) - flip;
+    // Weighted by how close the *sampled* point is to the centre, so a light near the centre
+    // makes a ring at 0.45. (Weighting by the ring itself pulled bright sky into a fan of
+    // streaks converging on the crosshair.)
     let halo_p = flip + normalize(to_center + vec2f(1e-5)) * 0.45;
-    let hw = pow(1.0 - clamp(abs(length(vec2f(0.5) - halo_p) - 0.45) / 0.45, 0.0, 1.0), 5.0);
+    let hw = pow(1.0 - clamp(length(vec2f(0.5) - halo_p) / 0.7071, 0.0, 1.0), 5.0);
     sum += max(textureSampleLevel(t_bloom_low, lin, halo_p, 0.0).rgb - vec3f(threshold), vec3f(0.0)) * hw * vec3f(0.7, 0.8, 1.0);
     return sum;
 }

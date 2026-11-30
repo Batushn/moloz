@@ -105,7 +105,7 @@ A game adds its own by implementing `Game::command` (see `../games/CLAUDE.md` fo
 
 Reference numbers (RTX 3070, 1920×1080): showcase path 14 ≈ 5 ms GPU per frame (GI 0.6);
 forest overview ≈ 6.5 ms (gbuffer 1.8, GI 0.8), 11.6 MB of voxel bricks where dense
-textures took 32 MB; forest with fair clouds filling the sky: clouds 0.47 ms; rain or snow
+textures took 32 MB; forest with fair clouds filling the sky: clouds 0.23 ms; rain or snow
 0.03 ms. Quality low on the forest: 3.7 ms. Blasts cost 2–7 ms CPU, with no lasting
 slowdown over 40 blasts.
 
@@ -153,7 +153,7 @@ In order (see the top of `render.rs`):
    cloud layer ray-marched through tiling Perlin-Worley noise (made on the GPU at start,
    `noise.wgsl`), light marched towards the sun, multiple-scattering approximation.
    Checkerboarded (half the pixels per frame) and blended into last frame's result,
-   reprojected by direction.
+   reprojected by direction. 14–28 steps (`style clouds`), 3 light steps (4 on 2).
 3. **Lighting**: GGX shading using each material's `roughness`/`metallic` (palette row 1).
    Sun shadows are rays traced through the world occupancy grid's mip pyramid, dimmed by
    `cloud_shadow` (one look at the cloud layer along the sun). Ambient light is the GI
@@ -170,7 +170,8 @@ In order (see the top of `render.rs`):
 5. **Water**: Gerstner-wave grid around the camera; refraction of a copy of the scene,
    depth tint, SSR, shadow-aware sun glitter, shore foam.
 6. **Volumetric** (half size): ray-marched fog with sun shafts (coarse occupancy shadows),
-   sky light and lights. Under water it becomes murk.
+   sky light and lights, 8–20 steps with an ordered 4×4 dither that shifts each frame;
+   composite blurs it with 8 depth-aware taps. Under water it becomes murk.
 7. **Composite**: haze, under-water absorption, fog; outline ink is computed here and
    carried in alpha. Haze blends towards `sky_base` (the sky **without** the sun disc):
    mixing in `sky()` made the sun shine through walls in hazy distance.

@@ -91,11 +91,22 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     }
 
     if g.fog_color.w > 0.5 {
-        // Four offset bilinear taps blur away the fog's per-pixel jitter.
+        // Eight bilinear taps on a disc blur away the fog's dither; taps that land on
+        // something much nearer or further count less, so fog does not bleed over edges.
         let uv = frag.xy * g.screen.zw;
-        let o = g.screen.zw * 1.5;
-        let fog = (textureSampleLevel(t_vol, lin, uv + vec2f(o.x, o.y), 0.0) + textureSampleLevel(t_vol, lin, uv + vec2f(-o.x, o.y), 0.0)
-            + textureSampleLevel(t_vol, lin, uv + vec2f(o.x, -o.y), 0.0) + textureSampleLevel(t_vol, lin, uv - o, 0.0)) * 0.25;
+        let d0 = depth_at(px);
+        var fog = textureSampleLevel(t_vol, lin, uv, 0.0);
+        var wsum = 1.0;
+        for (var i = 0; i < 8; i++) {
+            let a = f32(i) * 0.785398 + 0.39;
+            let off = vec2f(cos(a), sin(a)) * select(1.5, 3.0, (i & 1) == 1);
+            let q = frag.xy + off;
+            let dq = depth_at(vec2i(q));
+            let w = 1.0 / (1.0 + abs(dq - d0) / (0.04 * d0 + 0.05));
+            fog += textureSampleLevel(t_vol, lin, q * g.screen.zw, 0.0) * w;
+            wsum += w;
+        }
+        fog /= wsum;
         color = color * fog.a + fog.rgb;
         ink *= fog.a;
     }

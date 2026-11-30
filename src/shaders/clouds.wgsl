@@ -49,7 +49,8 @@ fn march(rd: vec3f, jitter: f32) -> vec4f {
         return vec4f(0.0, 0.0, 0.0, 1.0);
     }
     let quality = g.clouds_b.w;
-    let steps = i32(mix(24.0, 48.0, clamp(quality, 0.0, 1.0)) * select(1.0, 1.6, quality > 1.5) * mix(1.25, 0.8, clamp(rd.y, 0.0, 1.0)));
+    let steps = i32(mix(14.0, 28.0, clamp(quality, 0.0, 1.0)) * select(1.0, 1.7, quality > 1.5) * mix(1.25, 0.8, clamp(rd.y, 0.0, 1.0)));
+    let light_steps = select(3, 4, quality > 1.5);
     let dt = (t1 - t0) / f32(steps);
     let L = g.to_sun.xyz;
     let mu = dot(rd, L);
@@ -74,13 +75,14 @@ fn march(rd: vec3f, jitter: f32) -> vec4f {
             if d > 0.0 {
                 // Light towards the sun through the cloud, in growing steps.
                 var od = 0.0;
-                var ls = thick * 0.06;
+                var ls = thick * 0.09;
                 var lp = world;
-                for (var j = 0; j < 5; j++) {
+                var lh = h01;
+                for (var j = 0; j < light_steps; j++) {
                     lp += L * ls;
-                    let lh = h01 + L.y * ls * f32(j + 1) / thick;
+                    lh += L.y * ls / thick;
                     od += cloud_density_at(lp, clamp(lh, 0.0, 0.999), false, cov) * ls;
-                    ls *= 1.7;
+                    ls *= 2.2;
                 }
                 od *= sigma;
                 // Multiple scattering: deeper octaves reach further, more evenly.
@@ -101,7 +103,7 @@ fn march(rd: vec3f, jitter: f32) -> vec4f {
         } else {
             // Empty air: stride a little further.
             empty += 1;
-            t += dt * select(1.0, 1.6, empty > 3);
+            t += dt * select(1.0, 2.0, empty > 2);
         }
         if t > t1 {
             break;
