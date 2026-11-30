@@ -836,7 +836,7 @@ pub struct Sprite {
     pub time: f32,
     pub(crate) prev_pos: Vec3,
     pub(crate) last_stamp: Option<CellBox>,
-    pub(crate) stamp_key: Option<(IVec3, usize, bool)>,
+    pub(crate) stamp_key: Option<(IVec3, usize, bool, u32)>,
     pub(crate) stamp_cells: Vec<(IVec3, u8)>,
 }
 
@@ -848,13 +848,33 @@ pub struct Sprites {
     next: SpriteId,
     /// Bumped when sheets are added (the renderer re-packs its atlas).
     pub revision: u32,
+    /// Frames rewritten since the renderer last looked (`set_frame`).
+    pub(crate) dirty: Vec<(SheetId, usize)>,
+    /// Per sheet: how many times its frames were rewritten.
+    pub(crate) serial: Vec<u32>,
 }
 
 impl Sprites {
     pub fn add_sheet(&mut self, sheet: SpriteSheet) -> SheetId {
         self.sheets.push(sheet);
+        self.serial.push(0);
         self.revision += 1;
         self.sheets.len() - 1
+    }
+
+    /// Replaces a frame (puppets draw theirs every frame); the renderer uploads only it.
+    pub fn set_frame(&mut self, sheet: SheetId, frame: usize, f: SpriteFrame) {
+        let sh = &mut self.sheets[sheet];
+        assert_eq!(f.mat.len(), (sh.width * sh.height) as usize, "frame size must match the sheet");
+        sh.frames[frame] = f;
+        self.serial[sheet] = self.serial[sheet].wrapping_add(1);
+        if !self.dirty.contains(&(sheet, frame)) {
+            self.dirty.push((sheet, frame));
+        }
+    }
+
+    pub(crate) fn take_dirty(&mut self) -> Vec<(SheetId, usize)> {
+        std::mem::take(&mut self.dirty)
     }
 
     pub fn sheet(&self, id: SheetId) -> &SpriteSheet {

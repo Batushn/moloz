@@ -1158,7 +1158,8 @@ impl World {
             let s = sprites.get(id).expect("listed");
             let on = s.shadow && s.visible;
             let frame = sprites.frame(s);
-            let key = ((s.pos / cell).floor().as_ivec3(), frame, s.facing < 0.0);
+            // Redrawn frames (puppets) re-stamp a few times a second, not every frame.
+            let key = ((s.pos / cell).floor().as_ivec3(), frame, s.facing < 0.0, sprites.serial[s.sheet] / 6);
             if on && s.stamp_key == Some(key) {
                 continue;
             }

@@ -30,6 +30,7 @@ general enough for other games.
 | `src/occupancy.rs` | World-wide solid/empty grid with mips, used for shadows and AO. |
 | `src/env.rs` | `Environment` (sun, sky, haze, volumetric fog), `Water`, `Style` (post-processing, GI, clouds and art knobs), `Quality` presets. |
 | `src/sprite.rs` | Pixel-art sprites from JSON (`docs/sprites.md`): generated normal maps, rigs, animation presets, baking; `world.sprites`, drawn into the G-buffer and stamped into occupancy. |
+| `src/puppet.rs` | `Puppet`: a 3D figure (skeleton + balls/limbs/eggs, JSON) rendered into a sprite's pixels every frame with true normals; `Biped` animates the standard skeleton procedurally (gait with planted feet, IK, blends, key-framed moves). Preview: `examples/puppet.rs`. |
 | `src/side.rs` | `SideScroller`: ready 2.5D character drawn as a sprite. Inside-like feel: momentum (`accel`/`brake`, `air_control`), turn skid, variable jump with lighter apex and heavier fall, coyote time, lean into speed and landing squash, footstep dust, crouch/sneak (Ctrl), ledge climb (not onto bodies tagged `noclimb`), push `pushable` bodies, landing tiers (`landed`, `fell_to_death` past `fatal_fall`), `SideMode::Script` for ropes and cut scenes. |
 | `src/font5.rs` | 5×9 pixel font (Latin, Turkish, Cyrillic) for signs built from voxels: `font5::pixels(text)`. |
 | `src/weather.rs` | `Weather` (clouds, rain, snow, wind, lightning), `set_weather` blending, wetness and snow cover, splashes. |
@@ -47,6 +48,7 @@ general enough for other games.
 | `src/controller.rs` | `FirstPerson`: ready mouse-look/walk/sprint/crouch/jump/swim/fly character with carrying (E) and throwing, natural head bob (`head_bob`, `stepped`, `landed`); one `update` call per frame. |
 | `examples/viewer.rs` | Flies around a scene file: `scenes/demo.json` (plain), `scenes/cozy.json` (cozy diorama). The engine's own test bed. |
 | `examples/sprite.rs` | Bakes a sprite file into a preview sheet (colours, normals, lit). |
+| `examples/puppet.rs` | Poses a puppet through every move into a preview sheet. |
 | `.claude/skills/` | `moloz-new-game`, `moloz-verify`, `moloz-procgen`, `moloz-sprites`. |
 
 ## Build, run, verify
@@ -83,7 +85,9 @@ every N bench frames (update, render, worst frame, render CPU per stage, body/pa
 counts, RSS, physics and internal collection sizes): run a long bench with periodic blasts
 to check that nothing degrades over time. Use it before and
 after any rendering or destruction change. Screenshots render 24 warm-up frames first so TAA
-and auto exposure settle; `--live` instead draws every simulated frame (TAA in motion).
+and auto exposure settle; `--live` instead draws every simulated frame (TAA in motion), and
+then `--do "N: snap PATH.png"` saves frame N as well: one run gives a motion strip (check
+animation and camera follow frame by frame).
 `MOLOZ_SLOW=1` prints any physics step slower than 8 ms (`MOLOZ_SLOW=3`: 3 ms) with where
 its time went, slow `after_edit` parts (loose pieces, splitting, necks), slow occupancy
 refreshes (static/dynamic/mips cells) and oversized dynamic stamps. `MOLOZ_STRUCT=1` prints structural
@@ -368,11 +372,16 @@ unless noted, all covered by `src/feature_tests.rs`.
   up with hard pixels and no camera jitter. Sprites take `tilt` (degrees) and `squash`
   (scale), both about `pos`. `world.lock_2d(body)` and
   `physics.lock_character_2d` keep a 2.5D game in its plane; `SideScroller` (`side.rs`)
-  is a complete 2.5D character. Lights with shadows also shadow their volumetric beams
+  is a complete 2.5D character; `SideScroller::spawn_puppet` draws it as a `Puppet`
+  (`puppet.rs`, a posed 3D figure rendered to pixels each frame — use it for main
+  characters). `sprites.set_frame` replaces a frame at runtime (only it is uploaded). Lights with shadows also shadow their volumetric beams
   (only where they add visible light; same for surface shadow rays).
 - **Big fine-voxel worlds**: `World::with_cells(voxel, origin, size, cell)` sets up the
   occupancy grid with cells coarser than the voxels from the start (glix: 5 cm voxels,
   20 cm cells over 150 m).
+- **Follow cameras**: `camera.keep_in_view(p, aspect, letterbox, safe)` slides the camera
+  just enough that `p` stays inside the middle share `safe` of the picture — a guarantee
+  on top of any framing (glix pans with it sideways and tilts for height).
 - **Cinematic** (`Style`): `dof` + `focus` (depth of field; set `focus` to the distance of
   what matters, e.g. the gameplay plane), `letterbox` (2.39), `camera.roll`.
 - **Player** (`controller.rs`): `FirstPerson` picks up dynamic bodies up to `max_carry` kg with

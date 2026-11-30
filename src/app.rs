@@ -41,6 +41,8 @@ pub struct Engine {
     pub quit: bool,
     /// True when running without a window (`--shot`).
     pub headless: bool,
+    /// Pictures asked for with the `snap PATH` command (saved after the frame is drawn).
+    pub snaps: Vec<String>,
     /// Short text shown in the window title; use it as a makeshift HUD.
     pub status: String,
     /// Command-line arguments the engine did not consume.
@@ -97,6 +99,7 @@ impl Engine {
             frame: 0,
             quit: false,
             headless,
+            snaps: Vec::new(),
             status: String::new(),
             args,
             gpu_timings: Vec::new(),
@@ -187,6 +190,11 @@ impl Engine {
             let (Some(x), Some(y), Some(z), Some(r), Some(color)) = (num(0), num(1), num(2), num(3), rest.get(4)) else { bail!("usage: paint X Y Z R #RRGGBB [ALPHA] [CHANCE]") };
             let n = self.world.paint(Vec3::new(x, y, z), r, color, num(5).unwrap_or(1.0), num(6).unwrap_or(1.0));
             return Ok(format!("painted {n} voxels"));
+        }
+        if name == "snap" {
+            let Some(path) = words.next() else { bail!("usage: snap PATH.png (headless with --live: saves this frame)") };
+            self.snaps.push(path.to_string());
+            return Ok(format!("snap {path}"));
         }
         if name == "events" {
             let list = self.world.take_events();
@@ -456,7 +464,8 @@ const USAGE: &str = "engine options:
   --size WxH        window or screenshot size (default 1280x720)
   --do \"F: CMD\"     run a command at frame F (repeatable); see Engine::command
   --novsync         window: draw as fast as possible (for measuring frame rate)
-  --live            with --shot: draw every simulated frame (shows TAA in motion; slower)
+  --live            with --shot: draw every simulated frame (shows TAA in motion; slower);
+                    then --do \"N: snap PATH.png\" saves frame N too (motion strips)
 any other argument is passed to the game";
 
 fn parse_args() -> Result<(Options, Vec<String>, Vec<(u64, String)>)> {
@@ -537,6 +546,10 @@ fn run_headless(engine: &mut Engine, game: &mut dyn Game, opts: &Options, path: 
             });
             let cam = engine.view_camera();
             r.render(&mut engine.world, &cam, &engine.ui, engine.time, view);
+            for snap in std::mem::take(&mut engine.snaps) {
+                let pixels = r.render_to_pixels(&mut engine.world, &cam, &engine.ui, engine.time, 0);
+                save_png(&snap, opts.size, &pixels)?;
+            }
         }
     }
     let mut renderer = renderer.unwrap_or_else(|| Renderer::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, opts.size, &engine.world, &engine.ui));
@@ -654,13 +667,18 @@ fn run_headless(engine: &mut Engine, game: &mut dyn Game, opts: &Options, path: 
             println!("gpu ms per pass: {}  (passes {:.2}, whole frame {:.2})", parts.join(", "), timings.iter().map(|t| t.1).sum::<f32>(), renderer.gpu_frame_ms());
         }
     }
-    let file = std::fs::File::create(path).with_context(|| format!("cannot create '{path}'"))?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), opts.size.0, opts.size.1);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header()?.write_image_data(&pixels)?;
+    save_png(path, opts.size, &pixels)?;
     let info = engine.command("info")?;
     println!("saved {path} after {} frames; {info}", engine.frame);
+    Ok(())
+}
+
+fn save_png(path: &str, size: (u32, u32), pixels: &[u8]) -> Result<()> {
+    let file = std::fs::File::create(path).with_context(|| format!("cannot create '{path}'"))?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size.0, size.1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(pixels)?;
     Ok(())
 }
 

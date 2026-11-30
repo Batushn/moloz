@@ -9,6 +9,12 @@ Format reference: `docs/sprites.md`. Worked example: `../games/vardiya/assets/`
 (`hero.sprite.json` rigged with presets, `drone.sprite.json` and `lever.sprite.json`
 hand-drawn).
 
+**Main characters: use a puppet** (`docs/sprites.md`, Puppets): a 3D skeleton of balls,
+limbs and eggs rendered to pixels every frame and animated procedurally (planted feet,
+blended moves, true normals). Baked rigs feel stiff next to it; keep them for props,
+enemies and small things. Example: `../games/glix/assets/puppet.py`; preview with
+`cargo run --release --example puppet -- FILE.puppet.json OUT.png`, then look at it.
+
 ## Loop
 
 1. **Write** `assets/NAME.sprite.json`. Start from the hero file for a person (copy its

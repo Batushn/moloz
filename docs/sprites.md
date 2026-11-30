@@ -81,3 +81,47 @@ Look: light sprites from in front of their plane (lamps over the walking line, a
 light near the character); light from behind only gives a rim. For crisp pixels, set
 `style.pixel_height` (e.g. 360) and size the camera so one art pixel is one render pixel:
 `visible height = 2 · distance · tan(fov / 2) = pixel_height · pixel`.
+
+## Puppets: 3D characters drawn as pixels (`puppet.rs`)
+
+For a main character, prefer a **puppet** to a baked rig. A puppet is a 3D skeleton dressed
+in simple solids; every frame it is posed and splatted into the sprite's pixel grid with a
+depth buffer, writing true 3D normals. The result is still crisp pixel art lit by the world,
+but the motion is continuous (no frame steps), moves blend into each other, feet stay
+planted, and the figure turns slightly towards the camera (`view_yaw`), so it has volume.
+
+```json
+{ "pixel": 0.011, "canvas": [170, 152], "origin": [85, 148], "view_yaw": 22,
+  "outline": "ink", "inner_lines": 0.55, "far_shade": 0.74,
+  "palette": { "skin": "#dfa785", "cloth": "#a17a2f", "ink": "#120f10",
+               "buckle": { "color": "#c9b98e", "metal": 0.8, "rough": 0.35 } },
+  "bones": [ { "name": "pelvis", "at": [0, 0.68, 0] },
+             { "name": "spine", "parent": "pelvis", "at": [0, 0.06, 0] }, … ],
+  "shapes": [ { "bone": "head", "swatch": "skin", "egg": [0, 0.105, 0, 0.104, 0.112, 0.094] },
+              { "bone": "thigh_l", "swatch": "cloth", "limb": [0, 0, 0, 0, -0.31, 0, 0.068, 0.056] },
+              { "bone": "head", "swatch": "ink", "ball": [0.083, 0.113, 0.05, 0.012] } ] }
+```
+
+- Metres; x forward, y up, z towards the camera; the figure stands facing +x with limbs
+  hanging straight down. `at` is the offset from the parent bone; parents come first.
+- Solids, in the bone's frame: `ball` [x, y, z, r], `limb` [a xyz, b xyz, r at a, r at b]
+  (tapered capsule), `egg` [x, y, z, rx, ry, rz] with optional `turn` (degrees x, y, z).
+  Overlap them generously at joints; solids of one bone merge without lines.
+- Bones named `*_r` (and their children) are the far side: drawn `far_shade` darker. An
+  `inner_lines` darkening marks where one part's silhouette passes in front of another
+  (an arm across the body); `outline` rings the figure.
+- The **biped animator** drives the standard skeleton: `pelvis`, `spine`, `chest`,
+  `neck`, `head`, `thigh_l/r`, `shin_l/r`, `foot_l/r`, `upper_arm_l/r`, `forearm_l/r`,
+  `hand_l/r`, optional `hair` (a spring). It answers to every preset name (idle, walk,
+  run, turn, sneak, crouch, push, jump, fall, land, climb, hang, swing, caught, kneel,
+  wake, look) from the animation playing, its time, the velocity and landings: the gait's
+  phase advances with distance walked (stride from speed, the pelvis sinking as far as the
+  stride needs), legs reach their feet by IK, arms counter-swing, the body leans into
+  acceleration, knees give on landing, and one-shot moves are key-framed and blended.
+- In a game: `SideScroller::spawn_puppet(&mut world, &def, "child", feet, config)` (or
+  `world.add_puppet` / `load_puppet` and `Puppet::animate` + `render` →
+  `world.sprites.set_frame(sheet, 0, frame)` yourself). Each frame costs well under a
+  millisecond of CPU; only the changed frame is uploaded.
+- Preview: `cargo run --release --example puppet -- PATH.puppet.json OUT.png [SCALE]
+  [walk,run,…]` — ten moments of each move, colours | lit. Worked example:
+  `../games/glix/assets/puppet.py` (writes `child.puppet.json`).

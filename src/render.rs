@@ -144,6 +144,7 @@ struct SpriteGpu {
 /// The sprite atlas: every baked frame of every sheet, and where each one is.
 struct SpriteAtlas {
     bind: wgpu::BindGroup,
+    tex: wgpu::Texture,
     /// Per sheet, per frame: top-left in the atlas.
     rects: Vec<Vec<[u32; 2]>>,
     revision: u32,
@@ -1383,11 +1384,13 @@ impl Renderer {
 
     /// Re-packs the sprite atlas when sheets were added, then fills the sprite instances.
     fn upload_sprites(&mut self, world: &mut World) -> u32 {
+        let dirty = world.sprites.take_dirty();
         let sprites = &world.sprites;
         if sprites.sheets().is_empty() {
             return 0;
         }
-        if self.atlas.as_ref().is_none_or(|a| a.revision != sprites.revision) {
+        let rebuild = self.atlas.as_ref().is_none_or(|a| a.revision != sprites.revision);
+        if rebuild {
             // Shelf packing, one row of frames per sheet run.
             let mut rects: Vec<Vec<[u32; 2]>> = Vec::new();
             let (mut x, mut y, mut row_h) = (0u32, 0u32, 0u32);
@@ -1445,9 +1448,30 @@ impl Renderer {
                 wgpu::Extent3d { width: ATLAS_W, height, depth_or_array_layers: 1 },
             );
             let bind = group(&self.device, "sprite atlas", &self.sprite_layout, &[&tex.create_view(&Default::default())]);
-            self.atlas = Some(SpriteAtlas { bind, rects, revision: sprites.revision });
+            self.atlas = Some(SpriteAtlas { bind, tex, rects, revision: sprites.revision });
         }
         let atlas = self.atlas.as_ref().expect("made above");
+        if !rebuild {
+            // Frames redrawn since last time (puppets): upload just those.
+            for (si, fi) in dirty {
+                let sh = sprites.sheet(si);
+                let Some(&[ox, oy]) = atlas.rects.get(si).and_then(|r| r.get(fi)) else { continue };
+                let f = &sh.frames[fi];
+                let mut data = vec![0u8; (sh.width * sh.height * 4) as usize];
+                for (i, px) in data.chunks_exact_mut(4).enumerate() {
+                    let n = f.normal[i];
+                    px[0] = (n[0] as i32 + 127).clamp(0, 254) as u8;
+                    px[1] = (n[1] as i32 + 127).clamp(0, 254) as u8;
+                    px[3] = f.mat[i];
+                }
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &atlas.tex, mip_level: 0, origin: wgpu::Origin3d { x: ox, y: oy, z: 0 }, aspect: wgpu::TextureAspect::All },
+                    &data,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(sh.width * 4), rows_per_image: Some(sh.height) },
+                    wgpu::Extent3d { width: sh.width, height: sh.height, depth_or_array_layers: 1 },
+                );
+            }
+        }
         let mut list: Vec<SpriteGpu> = Vec::new();
         for (_, s) in sprites.iter() {
             if !s.visible || list.len() >= MAX_SPRITES {

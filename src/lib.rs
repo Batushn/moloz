@@ -34,6 +34,7 @@ pub mod vox;
 pub mod weather;
 pub mod sprite;
 pub mod side;
+pub mod puppet;
 pub mod font5;
 
 /// Everything a game usually needs: `use moloz::prelude::*;`

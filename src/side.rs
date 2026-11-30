@@ -17,11 +17,16 @@
 //! idle, walk, run, jump, fall, land, push, climb, caught, turn, crouch, sneak, look.
 //! `SideMode::Script` hands the body to the game (ropes, cut-scenes). Bodies tagged
 //! `pushable` get pushed; ledges of bodies tagged `noclimb` cannot be climbed.
+//!
+//! `spawn_puppet` draws the character as a `Puppet` (`puppet.rs`) instead of a baked sheet:
+//! a 3D figure posed every frame by the biped animator from the same state (planted feet,
+//! blended moves), rendered to pixels.
 
 use crate::app::Engine;
 use crate::input::Key;
 use crate::particles::Preset;
 use crate::physics::CharHandle;
+use crate::puppet::{Puppet, PuppetDef, PuppetInput};
 use crate::sprite::{SheetId, SpriteId};
 use crate::world::{RayHit, World};
 use glam::{Vec2, Vec3};
@@ -121,6 +126,8 @@ pub struct SideScroller {
     pub fell_to_death: bool,
     /// Velocity as of the last update.
     pub velocity: Vec3,
+    /// Drawn as a posed 3D figure (see `spawn_puppet`).
+    pub puppet: Option<Puppet>,
     coyote: f32,
     jump_buffer: f32,
     jump_held: bool,
@@ -156,6 +163,7 @@ impl SideScroller {
             landed: 0.0,
             fell_to_death: false,
             velocity: Vec3::ZERO,
+            puppet: None,
             coyote: 0.0,
             jump_buffer: 0.0,
             jump_held: false,
@@ -167,6 +175,14 @@ impl SideScroller {
             squash: (1.0, 0.0),
             last_frame: usize::MAX,
         }
+    }
+
+    /// Like `spawn`, drawn as a puppet (a 3D figure rendered to pixels every frame).
+    pub fn spawn_puppet(w: &mut World, def: &PuppetDef, name: &str, feet: Vec3, config: SideConfig) -> anyhow::Result<Self> {
+        let puppet = w.add_puppet(def, name)?;
+        let mut me = Self::spawn(w, puppet.sheet, feet, config);
+        me.puppet = Some(puppet);
+        Ok(me)
     }
 
     fn lift(&self) -> f32 {
@@ -479,14 +495,30 @@ impl SideScroller {
         let c = self.config;
         let (pos, vel) = w.physics.character(self.body);
         self.smooth_feet = Vec3::new(pos.x + vel.x * lag, pos.y - self.lift() + vel.y * lag, c.plane);
-        // Lean into speed (forward is clockwise when facing +x).
-        let lean = if self.grounded && self.mode == SideMode::Free { -vel.x / c.run.max(0.1) * c.lean } else { 0.0 };
+        // Lean into speed (forward is clockwise when facing +x). Puppets lean their body instead.
+        let lean = if self.grounded && self.mode == SideMode::Free && self.puppet.is_none() { -vel.x / c.run.max(0.1) * c.lean } else { 0.0 };
         self.tilt += (lean - self.tilt) * (1.0 - (-8.0 * dt).exp());
         // Squash spring back to 1.
         let (y, v) = self.squash;
         let v = v + ((1.0 - y) * 220.0 - v * 16.0) * dt;
-        let y = (y + v * dt).clamp(0.6, 1.4);
+        let y = if self.puppet.is_some() { 1.0 } else { (y + v * dt).clamp(0.6, 1.4) };
         self.squash = (y, v);
+        if let Some(p) = &mut self.puppet {
+            let (anim, time) = match w.sprites.get(self.sprite) {
+                Some(s) => (w.sprites.playing(self.sprite).unwrap_or("idle").to_string(), s.time),
+                None => ("idle".to_string(), 0.0),
+            };
+            let input = PuppetInput { anim: &anim, time, velocity: vel, facing: self.facing, grounded: self.grounded, landed: self.landed, walk: c.walk, run: c.run, dt };
+            let stepped = p.animate(&input);
+            let frame = p.render();
+            w.sprites.set_frame(p.sheet, 0, frame);
+            if stepped {
+                self.stepped = true;
+                if vel.x.abs() > (c.walk + c.run) * 0.5 {
+                    self.dust(w, self.smooth_feet, 1);
+                }
+            }
+        }
         if let Some(s) = w.sprites.get_mut(self.sprite) {
             s.pos = self.smooth_feet;
             s.facing = self.facing;
