@@ -24,10 +24,11 @@ struct Opts {
     acoustics: String,
     out: PathBuf,
     gap: f32,
+    quiet_cost: bool,
 }
 
 fn parse(args: &[String]) -> Result<(Vec<String>, Opts)> {
-    let mut o = Opts { variants: 4, seconds: None, params: Vec::new(), acoustics: "room".into(), out: PathBuf::from("shots/sfx"), gap: 0.35 };
+    let mut o = Opts { variants: 4, seconds: None, params: Vec::new(), acoustics: "room".into(), out: PathBuf::from("shots/sfx"), gap: 0.35, quiet_cost: false };
     let mut rest = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -66,6 +67,14 @@ fn render(name: &str, o: &Opts) -> Result<(Vec<[f32; 2]>, Vec<(usize, usize)>, f
     let looping = a.patch(id).map(|p| p.looping || p.params.iter().count() > 0 && p.length.is_none()).unwrap_or(false);
     let step = 0.01;
     let mut spans = Vec::new();
+    // Cost: the mixer with nothing playing, measured first, is subtracted.
+    let t0 = std::time::Instant::now();
+    for _ in 0..100 {
+        a.pump(step);
+    }
+    let idle = t0.elapsed().as_secs_f32();
+    let t0 = std::time::Instant::now();
+    let rendered0 = a.recording().map_or(0, |r| r.len());
     for k in 0..o.variants.max(1) {
         let start = a.recording().map_or(0, |r| r.len());
         let mut play = Play::default().seed(1000 + k as u64 * 7919);
@@ -105,7 +114,15 @@ fn render(name: &str, o: &Opts) -> Result<(Vec<[f32; 2]>, Vec<(usize, usize)>, f
     for e in a.errors() {
         eprintln!("error: {e}");
     }
-    Ok((a.recording().unwrap_or(&[]).to_vec(), spans, a.sr))
+    let secs = (a.recording().map_or(0, |r| r.len()) - rendered0) as f32 / a.sr;
+    let cost = (t0.elapsed().as_secs_f32() - idle * secs) / secs.max(1e-3);
+    if !o.quiet_cost || cost > 0.03 {
+        println!("{name} cost: {:.2}% of a core while playing (mixer and reverb excluded){}", (cost * 100.0).max(0.0), if cost > 0.03 { "  WARNING: expensive" } else { "" });
+    }
+    let rec = a.recording().unwrap_or(&[]);
+    let rec = rec[rendered0..].to_vec();
+    let spans = spans.into_iter().map(|(x, y)| (x - rendered0, y - rendered0)).collect();
+    Ok((rec, spans, a.sr))
 }
 
 fn stem(name: &str) -> String {
@@ -291,6 +308,7 @@ fn main() -> Result<()> {
             } else {
                 o.out = std::env::temp_dir().join("moloz_sfx_check");
                 o.variants = 3;
+                o.quiet_cost = true;
             }
             let (mut bad, mut warn, mut skipped) = (0, 0, 0);
             let names = builtins();
