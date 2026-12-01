@@ -145,7 +145,13 @@ pub fn analyse(data: &[[f32; 2]], sr: f32) -> Report {
 
     // Spectra.
     let n = 4096;
-    let st = stft(&mono[..active_frames], sr, n, 1024);
+    // Half a window of silence on both sides, so a click at the very start (or a sound
+    // shorter than the window) is centred in some frame instead of under the window's
+    // zero edge.
+    let mut padded = vec![0.0f32; n / 2];
+    padded.extend_from_slice(&mono[..active_frames]);
+    padded.extend(std::iter::repeat_n(0.0, n / 2));
+    let st = stft(&padded, sr, n, 1024);
     let bin = sr / n as f32;
     let loud: Vec<&Vec<f32>> = st.frames.iter().filter(|f| f.iter().cloned().fold(-200.0, f32::max) > pk - 50.0).collect();
     if loud.is_empty() {
@@ -236,11 +242,15 @@ pub fn analyse(data: &[[f32; 2]], sr: f32) -> Report {
         r.warnings.push(format!("DC offset {:.3}", r.dc));
     }
     if let Some((f0, k)) = r.harmonic {
-        if r.flatness < 0.05 {
+        // Three near-multiples happen by chance among the modes of real objects; four or
+        // more with little noise is an oscillator.
+        if r.flatness < 0.05 && k >= 4 {
             r.warnings.push(format!("clean harmonic series at {f0:.0} Hz ({k} partials) with little noise: may sound like an oscillator — add noise, inharmonic modes, drift"));
         }
     }
-    if r.active > 1.0 && r.flux < 0.6 {
+    // Only sustained sounds: a struck object ringing out is static by nature.
+    let sustained = r.t60 <= 0.0 || r.t60 > r.active * 2.5;
+    if r.active > 1.0 && r.flux < 0.6 && sustained {
         r.warnings.push(format!("static spectrum (flux {:.2} dB/frame): real sounds move — add drift or modulation", r.flux));
     }
     if r.flatness < 0.01 && r.peaks.len() <= 3 {

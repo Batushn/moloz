@@ -1,0 +1,10 @@
+{
+  "about": "A bag, mattress, coat or sack of cloth landing: soft thump and rustle. Param power 0..1.",
+  "params": {"power": 0.8},
+  "vary": {"pitch": 1.5, "gain": 1.5},
+  "spatial": {"near": 1.2, "far": 25},
+  "layers": [
+    {"type": "impact", "material": "cloth", "shape": "block", "size": {"rand": [0.3, 0.7]}, "force": "$power", "hardness": 0.2, "noise": 1.2, "gain": 8},
+    {"note": "fabric folds and slides", "type": "friction", "kind": "scrape", "material": "cloth", "size": 0.6, "roughness": 0.7, "speed": [[0, 0], [0.01, 0.7], [0.08, 0.3], [0.25, 0]], "pressure": {"param": "power", "map": [[0, 0.1], [1, 0.6]]}, "dur": 0.26, "gain": 0}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "about": "Winding a hand crank with a ratchet (loop): pawl clicks at the crank's pace, gears grind. Param speed 0..1.",
+  "loop": true,
+  "params": {"speed": 0.5},
+  "spatial": {"near": 1.5, "far": 40},
+  "layers": [
+    {"note": "pawl clicks over the ratchet teeth", "type": "scatter", "material": "metal", "size": {"rand": [0.08, 0.12]}, "size_spread": 1.3, "shape_of": "bar", "rate": {"param": "speed", "map": [[0, 0], [0.05, 0], [1, 22]]},
+     "dynamics": 0.2, "hardness": 1.0, "ring": 0.3, "force": 0.6, "surface": "metal", "surface_size": 0.6, "surface_gain": 0.4, "gain": -6},
+    {"note": "gear train grinding", "type": "friction", "kind": "scrape", "material": "metal", "shape": "plate", "size": 0.5, "roughness": 0.8, "speed": {"param": "speed", "map": [[0, 0], [1, 0.6]]}, "pressure": 0.6, "ring": 0.25, "gain": -18},
+    {"note": "the axle groans", "type": "friction", "kind": "creak", "material": "metal", "shape": "tube", "size": 0.3, "speed": {"param": "speed", "map": [[0, 0], [1, 0.5]]}, "pressure": 0.7, "rate": [8, 90], "ring": 0.3, "filter": ["hp", 150], "gain": -20}
+  ],
+  "fx": [{"type": "room", "size": 4, "wet": 0.25, "damp": 0.4}]
+}

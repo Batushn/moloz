@@ -1,0 +1,16 @@
+{
+  "about": "A heavy steel door opening: the handle lever, a bolt sliding, a long rusty groan of the hinges.",
+  "vary": {"pitch": 0.5, "gain": 1},
+  "gain": -8,
+  "spatial": {"near": 1.5, "far": 60},
+  "layers": [
+    {"note": "handle lever clunks down", "type": "impact", "material": "metal", "shape": "bar", "size": {"rand": [0.12, 0.18]}, "hardness": 0.85, "force": 0.6, "ring": 0.4, "gain": -8},
+    {"note": "bolt slides back", "type": "friction", "kind": "scrape", "material": "metal", "shape": "bar", "size": 0.25, "roughness": 0.6, "at": 0.08, "speed": [[0, 0], [0.03, 0.7], [0.15, 0.6], [0.2, 0]], "pressure": 0.7, "dur": 0.2, "gain": -12},
+    {"note": "bolt stops", "type": "impact", "material": "metal", "shape": "bar", "size": 0.15, "at": {"rand": [0.27, 0.31]}, "hardness": 0.9, "force": 0.5, "ring": 0.3, "gain": -10},
+    {"note": "the leaf unsticks from the frame", "type": "impact", "material": "metal", "shape": "plate", "size": {"rand": [1.8, 2.4]}, "at": 0.4, "hardness": 0.4, "force": 0.4, "ring": 0.5, "damp": 0.3, "gain": -9},
+    {"note": "hinges groan: slow stick-slip of rusted steel through the whole door", "type": "friction", "kind": "creak", "material": "metal", "shape": "plate", "size": {"rand": [0.5, 0.9]}, "at": 0.45,
+     "speed": [[0, 0], [0.3, 0.25], [1.0, 0.6], [1.6, 0.35], [2.0, 0.1], [2.1, 0]], "pressure": {"rand": [0.6, 0.9]}, "rate": [8, 110], "jitter": 0.6, "ring": 0.25, "dur": 2.1,
+     "filter": [["hp", 90], ["lp", 5000]], "gain": -12}
+  ],
+  "fx": [{"type": "room", "size": 5, "wet": 0.32, "damp": 0.35}]
+}

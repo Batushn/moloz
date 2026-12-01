@@ -1,0 +1,11 @@
+{
+  "about": "A metal cart or trolley rolling on concrete (loop): wheel rumble, a thump per turn, loose parts rattling. Param speed 0..1 (0 = stopped).",
+  "loop": true,
+  "params": {"speed": 0.5},
+  "spatial": {"near": 1.5, "far": 40},
+  "layers": [
+    {"type": "roll", "material": "metal", "shape": "plate", "size": 0.8, "speed": "$speed", "top_speed": 1.8, "radius": 0.06, "flat": 0.5, "roughness": 0.6, "rumble": 0.8, "rattle": 0.6, "ring": 0.25, "gain": -14},
+    {"note": "dry castor squeak now and then", "type": "friction", "kind": "squeak", "material": "metal", "size": 0.08, "speed": {"mul": ["$speed", {"param": "speed", "map": [[0, 0], [0.3, 0], [0.6, 0.6], [1, 0.8]]}]},
+     "pressure": 0.4, "jitter": 0.5, "gain": -30}
+  ]
+}

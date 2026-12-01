@@ -1,0 +1,12 @@
+{
+  "about": "UI confirm: two light taps on small glass, the second higher — a clean, bright yes.",
+  "bus": "ui",
+  "vary": {"pitch": 0.3, "gain": 1.0},
+  "gain": -12,
+  "layers": [
+    {"note": "first tap (~1.8 kHz)", "type": "impact", "material": "glass", "shape": "shell", "size": 0.5, "hardness": 0.7, "force": 0.6, "ring": 0.35},
+    {"note": "second, smaller glass (~2.4 kHz)", "type": "impact", "material": "glass", "shape": "shell", "size": 0.375, "at": {"rand": [0.07, 0.085]}, "hardness": 0.75, "force": 0.7, "ring": 0.45},
+    {"note": "the tap of the striker", "type": "impact", "material": "plastic", "shape": "bar", "size": 0.08, "hardness": 0.8, "force": 0.3, "ring": 0.3, "gain": -14}
+  ],
+  "fx": [{"type": "room", "size": 2, "wet": 0.15, "damp": 0.3}]
+}

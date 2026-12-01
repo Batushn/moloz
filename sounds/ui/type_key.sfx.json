@@ -1,0 +1,13 @@
+{
+  "about": "UI typing: one mechanical keyboard key — stem click, bottom-out, spring; every key a little different.",
+  "bus": "ui",
+  "vary": {"pitch": 1.5, "gain": 2.0},
+  "gain": -12,
+  "layers": [
+    {"note": "stem click (~5 kHz)", "type": "impact", "material": "plastic", "shape": "bar", "size": {"rand": [0.045, 0.06]}, "hardness": 1.0, "force": 0.5, "ring": 0.3, "gain": -6},
+    {"note": "keycap bottoms out on the plate (~2.2 kHz)", "type": "impact", "material": "plastic", "shape": "shell", "size": {"rand": [0.1, 0.14]}, "at": {"rand": [0.006, 0.012]}, "hardness": 0.75, "force": 0.7, "ring": 0.6, "noise": 1.2},
+    {"note": "case resonance", "type": "impact", "material": "plastic", "shape": "plate", "size": {"rand": [0.25, 0.35]}, "at": {"rand": [0.006, 0.012]}, "hardness": 0.5, "force": 0.4, "ring": 0.6, "gain": -10},
+    {"note": "spring ping", "type": "impact", "material": "metal", "shape": "tube", "size": {"rand": [0.06, 0.07]}, "at": {"rand": [0.006, 0.012]}, "hardness": 0.6, "force": 0.2, "ring": 0.12, "chance": 0.6, "gain": -22},
+    {"note": "key returns", "type": "impact", "material": "plastic", "shape": "shell", "size": {"rand": [0.1, 0.13]}, "at": {"rand": [0.07, 0.11]}, "hardness": 0.6, "force": 0.3, "gain": -10}
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "about": "Footstep on concrete. Params: weight 0..1 (sneak..run), bare 0/1 (shoe / bare foot).",
+  "params": {"weight": 0.5, "bare": 0},
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "spatial": {"near": 1.0, "far": 30},
+  "layers": [
+    {"note": "heel: hard rubber sole", "type": "impact", "material": "rubber", "size": {"rand": [0.05, 0.08]}, "hardness": {"rand": [0.65, 0.85]}, "noise": 1.6,
+     "force": {"param": "weight", "map": [[0, 0.25], [1, 1]]}, "gain": {"param": "bare", "map": [[0, 0], [1, -60]]}},
+    {"note": "bare heel: skin and flesh", "type": "impact", "material": "flesh", "size": {"rand": [0.08, 0.12]}, "hardness": 0.3, "noise": 1.2,
+     "force": {"param": "weight", "map": [[0, 0.3], [1, 1]]}, "gain": {"param": "bare", "map": [[0, -60], [1, -2]]}},
+    {"note": "the slab answers", "type": "impact", "material": "concrete", "size": {"rand": [1.2, 2.2]}, "hardness": 0.4, "force": {"param": "weight", "map": [[0, 0.15], [1, 0.9]]}, "gain": -5},
+    {"note": "ball of the foot rolls down", "type": "impact", "material": ["rubber", "flesh"], "size": {"rand": [0.09, 0.14]}, "at": {"rand": [0.06, 0.12]}, "hardness": 0.35,
+     "force": {"param": "weight", "map": [[0, 0.12], [1, 0.55]]}, "gain": -7},
+    {"note": "grit under the sole", "type": "friction", "kind": "scrape", "material": "concrete", "size": 0.25, "roughness": 0.9,
+     "speed": [[0, 0], [0.015, 0.6], [0.08, 0.25], [0.16, 0]], "pressure": {"param": "weight", "map": [[0, 0.2], [1, 0.8]]}, "dur": 0.18, "gain": {"rand": [-24, -18]}},
+    {"type": "scatter", "material": "stone", "size": 0.003, "count": {"rand": [1, 5]}, "spread": 0.1, "force": {"param": "weight", "map": [[0, 0.1], [1, 0.5]]}, "gain": -20, "chance": 0.6}
+  ],
+  "fx": [{"type": "room", "size": 3, "wet": 0.2, "damp": 0.4}]
+}

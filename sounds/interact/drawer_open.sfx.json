@@ -1,0 +1,14 @@
+{
+  "about": "A wooden drawer pulled open: it slides on its runners, hits the stop, the things inside shift.",
+  "vary": {"pitch": 1.0, "gain": 1.5},
+  "gain": -6,
+  "spatial": {"near": 1.2, "far": 25},
+  "layers": [
+    {"note": "wood on wood runners", "type": "friction", "kind": "scrape", "material": "wood", "shape": "plate", "size": {"rand": [0.4, 0.6]}, "roughness": 0.6, "speed": [[0, 0], [0.05, 0.6], [0.3, 0.8], [0.4, 0]], "pressure": 0.6, "dur": 0.4, "gain": -6},
+    {"note": "a judder as it sticks once", "type": "friction", "kind": "creak", "material": "wood", "size": 0.4, "at": {"rand": [0.1, 0.2]}, "speed": [[0, 0], [0.02, 0.3], [0.08, 0]], "pressure": 0.8, "rate": [30, 90], "dur": 0.08, "chance": 0.6, "gain": -12},
+    {"note": "hits the stop", "type": "impact", "material": "wood", "shape": "plate", "size": {"rand": [0.4, 0.6]}, "at": {"rand": [0.38, 0.44]}, "hardness": 0.5, "force": 0.6, "ring": 1.2, "gain": -3},
+    {"note": "contents slide and knock", "type": "scatter", "material": ["metal", "plastic", "wood", "glass"], "size": {"rand": [0.12, 0.25]}, "count": {"rand": [4, 9]}, "spread": 0.2, "at": {"rand": [0.38, 0.44]}, "force": 0.4, "ring": 0.25,
+     "surface": "wood", "surface_size": 0.5, "surface_gain": 0.3, "gain": -12}
+  ],
+  "fx": [{"type": "room", "size": 3, "wet": 0.18, "damp": 0.5}]
+}
