@@ -15,8 +15,11 @@ three every time.
 ## Loop
 
 1. **Reuse first.** `sfx list`: if a built-in fits, use it (`moloz:door/metal_open`), or
-   copy it into the game's `assets/sounds/` and adjust. With a library installed,
-   `sfx search WORDS` finds recordings.
+   copy it into the game's `assets/sounds/` and adjust. `sfx search WORDS` finds
+   recordings in the library (`~/.local/share/moloz/library`: CC0 Kenney packs from
+   `tools/fetch_library.sh`; the user may have unpacked Sonniss GDC bundles there — the
+   best source of real recordings; run `sfx index` after adding files). A good recording
+   plus generated layers for variation beats either alone (`sounds/hybrid/`).
 2. **Analyse the source** before writing JSON (write it as a `note` in the patch):
    - What vibrates? (material, size, shape: plate, bar, shell, block, membrane, tube, air,
      water, a wire)
@@ -102,8 +105,12 @@ three every time.
 - **Explosions / thunder**: `rumble` (weight and crack), `scatter` debris falling for
   seconds after, distance = less highs, more reverb (`thunder` has a distance param).
 - **Weather and air**: `wind` (strength param), `rain` (intensity, surface), `noise` beds;
-  room tone = very quiet `noise` + `hum` far away; soundscapes (`*.amb.json`) put spot
-  sounds (drips, distant clanks) around the listener at random.
+  room tone = very quiet `noise` + `hum` far away.
+- **A place** ("make the bunker feel alive"): a soundscape `*.amb.json` (docs/audio.md):
+  2–4 beds (room tone, air, machinery, weather) with gains driven by params the game sets
+  (alarm, power, crowd, indoor), spot sounds placed at random around the listener (drips,
+  distant clanks, creaks; rate per minute, distance range), and the acoustics name. Then
+  `set_ambience` per area and `ambience_param` from gameplay.
 - **Recordings**: `sample` (a file or `*` variants) when a real recording exists — then
   add synthesized layers for variation (random pitch/start, a modal body, a noise
   sweetener). `grain` makes endless beds from short recordings.

@@ -46,10 +46,47 @@ e.audio.muffle("sfx", 600.0);                               // pause menu / unde
   plays that come too soon (a footstep spammed by physics).
 - **Hot reload**: patch files are re-read when they change on disk (twice a second), so a
   sound can be tuned while the game runs.
-- **World sounds**: see `Audio::world_sounds` — impacts, debris, collapses, explosions and
-  thunder from the world's events play the matching built-in patches by material.
-- **Soundscapes** (`*.amb.json`): beds and randomly placed spot sounds mixed from
-  parameters (rain, wind, crowd, indoor…), fed by the weather automatically.
+- **World sounds** (`world_sounds.rs`, on by default: `e.audio.world_sounds`): the world's
+  own events play by themselves — `Impact` → `moloz:impact/<material class under the
+  point>` with `power`, `Carved` → `impact/debris` (`amount`), `Collapsed` →
+  `impact/collapse` (`size`), `Explosion` → `boom/explosion` (`size`), `Lightning` →
+  `boom/thunder` after distance/343 s (`distance`). They read a separate queue
+  (`world.take_sound_events`), so games still get every event from `take_events`.
+- **Footsteps**: `e.audio.footstep(pos, Audio::surface_at(&e.world, feet), weight)` plays
+  `moloz:step/<surface>` (concrete, wood, metal, grate, gravel, dirt, grass, sand, snow,
+  tile, water, carpet) for the material under the feet; `weight` 0 sneaking .. 1 running.
+
+## Soundscapes (`*.amb.json`)
+
+The sound of a place, mixed from parameters: **beds** (loops whose gain follows the
+params) and **spots** (one-shots placed at random around the listener: drips, distant
+clanks, a dog far away), plus the place's acoustics.
+
+```json
+{
+  "about": "A room deep in a concrete bunker. Params: alarm 0..1, power 0..1 (0 = blackout).",
+  "acoustics": "bunker",
+  "params": {"alarm": 0, "power": 1},
+  "beds": [
+    {"sound": "moloz:amb/roomtone_concrete", "gain": -4},
+    {"sound": "moloz:amb/hvac", "gain": {"param": "power", "map": [[0, -70], [0.3, -22], [1, -12]]}}
+  ],
+  "spots": [
+    {"sound": "moloz:amb/drip", "rate": 9, "distance": [2, 9], "height": [-1, 2.5], "gain": -10, "limit": 3},
+    {"sound": "moloz:impact/metal", "rate": {"param": "alarm", "map": [[0, 1.5], [1, 6]]},
+     "distance": [12, 30], "gain": -16, "params": {"power": {"rand": [0.2, 0.6]}}, "limit": 2}
+  ]
+}
+```
+
+Fields: `about, acoustics (name or {size, decay, damping, wet, early}), params, beds
+[{sound, gain, params, min, pos}], spots [{sound, rate (per minute), distance, height,
+gain, params, points, limit}]`. `e.audio.set_ambience(Some("moloz:scape/bunker"), 3.0)`
+crossfades to a soundscape (`None` fades out), `e.audio.ambience_param("alarm", 1.0)`
+moves it. Params named `rain`, `wind`, `snow`, `thunder` follow `world.weather` unless the
+game sets them (`release_ambience_param` hands them back). Built-ins: `scape/bunker`,
+`bunker_hall`, `cave`, `outdoor_storm`, `snowy_outside`. Commands: `ambience NAME
+[FADE]`, `ambience off`, `ambience_param NAME V`.
 
 ## Patch format (`*.sfx.json`)
 
@@ -95,6 +132,29 @@ Numbers anywhere in a layer:
 Text fields given as a list pick one per play: `"material": ["wood", "cardboard"]`.
 Unknown fields are errors (with the list of known ones); `"note"` is free text.
 
+Layer types (fields: `sfx gens`):
+
+| Type | Models | Use for |
+|---|---|---|
+| `impact` | struck object: modes of a material/shape/size, contact pulse, bounces | knocks, drops, hits, bells, UI ticks |
+| `scatter` | many small pieces colliding (PhISEM) | gravel, debris, shards, coins, snow crunch, splashes |
+| `friction` | scrape, creak (stick-slip), squeak through an object's modes | hinges, dragging, ropes, floorboards, brakes |
+| `roll` | wheels and balls: surface noise, bumps, flat spots, rattle | carts, trolleys, barrels, boulders |
+| `noise` | coloured noise with drifting filters, gusts, resonances | room tone, air handling, hiss, washes |
+| `wind` | gusting turbulence, edge whistles, rumble | weather, drafts, shafts |
+| `bubbles` | Minnaert bubbles (radius → pitch, rising chirp) | drips, streams, pouring, splashes |
+| `rain` | drops on a surface material + the wash of far ones | rain on concrete, metal roofs, leaves, water |
+| `fire` | roar, hiss, crackles, pops | candles to burning houses |
+| `hum` | mains harmonics, magnetostriction buzz, casing rattle | transformers, lights, amplifiers |
+| `motor` | rotation: blade pass, air, bearing whine, rattle | fans, turbines, electric motors, pumps, flywheels |
+| `engine` | combustion: per-cylinder firing through exhaust and muffler, intake, valve train | cars, generators, motorbikes |
+| `wire` | struck tensioned wire/spring: dispersion chirps | lasers, blasters, zaps, springs, ricochets |
+| `tube` | air column on turbulent air | whistles, steam in pipes, sirens, blown bottles |
+| `rumble` | blasts, thunder rolls, continuous rumbles | explosions, thunder, earthquakes |
+| `sample` | a recording (variants, region, loop with crossfade, speed) | anything recorded |
+| `grain` | granular texture from recordings | endless beds from short recordings |
+| `group`, `pick` | nested stacks; one of several per play | structure, alternatives |
+
 Patch effects (`fx`): `eq {bands}`, `drive {amount, tone}`, `comp {threshold, ratio,
 attack, release, makeup}`, `room {size, wet, damp}` (early reflections: the sound happened
 in a space of that size), `delay {time, feedback, wet, tone}`.
@@ -124,8 +184,20 @@ play; files are found next to the patch, in `moloz/sounds`, in folders the game 
 (`e.audio.library.add_root("assets/sounds")`), in `$MOLOZ_SOUND_LIBRARY` and in
 `~/.local/share/moloz/library` (CC0 packs from `tools/fetch_library.sh`; unpack big
 libraries such as the free Sonniss GDC Game Audio Bundles there, then `sfx index`).
-`grain` turns short recordings into endless textures. Recordings are decoded once,
-resampled to the mixer rate and cached.
+`grain` turns short recordings into endless textures. Recordings (wav, ogg, flac, mp3)
+are decoded once, resampled to the mixer rate and cached (least recently used dropped
+past 768 MB).
+
+- `tools/fetch_library.sh` downloads CC0 packs (Kenney: impact, interface, rpg, sci-fi,
+  ui, digital) into `~/.local/share/moloz/library/kenney/` and indexes them.
+- **Sonniss GDC Game Audio Bundles** (free, royalty-free, tens of GB of professional
+  recordings; their site blocks scripted downloads): download from
+  sonniss.com/gameaudiogdc in a browser, unzip into `~/.local/share/moloz/library/sonniss/`,
+  run `sfx index`. Never commit library audio to a repository.
+- `sfx index [DIR]` writes `index.json` per root (duration, level, brightness, tags from
+  folder and file names); `sfx search door creak -metal` ranks files. Patches then name
+  them relative to the library root (`"file": "kenney/impact-sounds/Audio/footstep_concrete_*.ogg"`).
+- Hybrid examples (recording + generated layers): `moloz/sounds/hybrid/`.
 
 ## The workbench: `examples/sfx.rs`
 
