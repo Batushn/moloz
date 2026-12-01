@@ -41,6 +41,7 @@ general enough for other games.
 | `src/render.rs` | wgpu renderer; the pass list is at the top of the file. |
 | `src/brickpool.rs` | GPU voxel storage: one pool of 8³ bricks shared by all bodies, a brick table per body. |
 | `src/shaders/` | One file per pass. `common.wgsl` (globals, occupancy tracing, clouds, GI sampling) is prepended to all but `noise.wgsl` and `shelter.wgsl`; `ssr.wgsl` also to `reflect` and `water`. |
+| `src/audio/` | Sound (`engine.audio`, `docs/audio.md`): JSON patches of physically modelled layers (`patch.rs`, generators in `gen/`: struck modes, grains, friction, air, water, fire, motors, engines, wires, recordings), effects (`fx.rs`), the mixer on the audio thread (`mixer.rs`: spatial voices with occlusion, buses, ducking, shared reverb from `Acoustics`, limiter), recordings and the library (`library.rs`), soundscapes, measurements and spectrograms (`analysis.rs`). Built-in sounds: `sounds/` (`moloz:NAME`). |
 | `src/app.rs` | Window loop, `Engine`, `Game` trait, headless mode, `--do` commands. |
 | `src/ui.rs` | Immediate-mode UI: `rect`, `panel`, `text`, `button`. Virtual 720-tall coordinates. |
 | `src/input.rs`, `camera.rs` | Input state (keys, mouse, cursor) and camera (`ray`, `project`). |
@@ -49,7 +50,8 @@ general enough for other games.
 | `examples/viewer.rs` | Flies around a scene file: `scenes/demo.json` (plain), `scenes/cozy.json` (cozy diorama). The engine's own test bed. |
 | `examples/sprite.rs` | Bakes a sprite file into a preview sheet (colours, normals, lit). |
 | `examples/puppet.rs` | Poses a puppet through every move into a preview sheet. |
-| `.claude/skills/` | `moloz-new-game`, `moloz-verify`, `moloz-procgen`, `moloz-sprites`. |
+| `examples/sfx.rs` | The sound workbench: `render` (WAV + spectrogram + measurements and warnings), `play`, `gens`, `list`, `check`. |
+| `.claude/skills/` | `moloz-new-game`, `moloz-verify`, `moloz-procgen`, `moloz-sprites`, `moloz-audio`. |
 
 ## Build, run, verify
 
@@ -106,7 +108,11 @@ Commands (`Engine::command` in `app.rs`): `cam X Y Z YAW PITCH`, `look X Y Z`,
 `path X1 Y1 Z1 X2 Y2 Z2` (draws the path), `events` (prints and clears the queue), `debug`,
 `weather NAME [SECONDS]` (clear, fair, cloudy, overcast, rain, storm, snow, fog),
 `weather KEY VALUE`, `weather` (prints it), `wind X Y Z`, `wet V`, `snowcover V`, `strike`,
-`quality low|medium|high|ultra`.
+`quality low|medium|high|ultra`, `sound NAME [X Y Z]`, `sound stop`, `acoustics NAME`,
+`bus NAME DB`, `audio`.
+**Sound** is checked the same way: `--audio FILE.wav` mixes the game's sound offline in
+step with the frames and saves it with `FILE.spectrum.png`; look at the picture. Single
+sounds: `cargo run --release --example sfx -- render NAME` (skill `moloz-audio`).
 `style debug 1..5` shows lighting only, normals, fog, distance or GI only. `MOLOZ_SLOW=1` also
 prints where the time of any slow `World::step` went (settle, physics, loads, fire…). Add new ones there when a feature needs scripting.
 A game adds its own by implementing `Game::command` (see `../games/CLAUDE.md` for theirs).
@@ -433,5 +439,5 @@ temperature/moisture noise, chunked terrain, parallel tree growth). Rules learne
   re-counts the contacts of every body it touched (~20 ms in the forest's dense canopies).
 - Triggers test body centres; `.vox` model rotations are ignored; paths only exist inside
   the occupancy bounds.
-- Not built yet: save files, networking, sound, vehicles, skeletal animation, sprites in
+- Not built yet: save files, networking, vehicles, skeletal animation, sprites in
   the world, quality presets beyond `render_scale`.
