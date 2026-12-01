@@ -190,6 +190,10 @@ pub const PUPPET_ANIMS: &[(&str, bool, f32)] = &[
     ("kneel", false, 1.2),
     ("wake", false, 2.0),
     ("look", true, 2.3),
+    ("sit", true, 1.0),
+    ("point", true, 1.0),
+    ("cower", true, 1.0),
+    ("bang", true, 1.0),
 ];
 
 pub struct Puppet {
@@ -366,6 +370,15 @@ impl Puppet {
             }
         }
         (p, r)
+    }
+
+    /// Where a point on a bone (in the bone's frame) is drawn, relative to the sprite's
+    /// position, for a sprite facing +x (mirror x when facing −x). For things that ride
+    /// on a puppet: badges, held lights, sparks from a hand.
+    pub fn locate(&self, bone: &str, local: Vec3) -> Option<Vec3> {
+        let i = self.rig.find(bone)?;
+        let (p, r) = self.bones();
+        Some(self.yaw * (p[i] + r[i] * local))
     }
 
     /// Draws the current pose into a frame.
@@ -617,6 +630,7 @@ enum Family {
     Down,
     Kneel,
     Wake,
+    Sit,
 }
 
 fn family(anim: &str) -> Family {
@@ -627,6 +641,7 @@ fn family(anim: &str) -> Family {
         "caught" => Family::Down,
         "kneel" => Family::Kneel,
         "wake" => Family::Wake,
+        "sit" => Family::Sit,
         _ => Family::Ground,
     }
 }
@@ -665,6 +680,14 @@ pub struct Biped {
     push_w: f32,
     turn_w: f32,
     look_w: f32,
+    point_w: f32,
+    cower_w: f32,
+    bang_w: f32,
+    gaze_w: f32,
+    gaze_now: f32,
+    /// Where the head turns (radians; + = towards the camera, − = away), e.g. a crowd
+    /// staring at the player. `None` lets the moves decide.
+    pub gaze: Option<f32>,
     accel: f32,
     prev_fwd: f32,
     vy: f32,
@@ -718,6 +741,12 @@ impl Biped {
             push_w: 0.0,
             turn_w: 0.0,
             look_w: 0.0,
+            point_w: 0.0,
+            cower_w: 0.0,
+            bang_w: 0.0,
+            gaze_w: 0.0,
+            gaze_now: 0.0,
+            gaze: None,
             accel: 0.0,
             prev_fwd: 0.0,
             vy: 0.0,
@@ -805,6 +834,7 @@ impl Biped {
             Family::Down => self.down(input.time),
             Family::Kneel => self.kneel(input.time),
             Family::Wake => self.wake(input.time / 2.0),
+            Family::Sit => self.sit(input.time),
         };
         // Hair lags behind the head.
         let drive = -self.accel * 0.006 + self.vy.clamp(-8.0, 8.0) * 0.02 + self.speed * 0.03;
@@ -813,6 +843,17 @@ impl Biped {
         self.hair = ((h + hv * dt).clamp(-0.6, 0.6), hv);
         k.hair = self.hair.0;
 
+        // A gaze set by the game turns the head (and a little of the neck and chest).
+        let ease = |rate: f32| 1.0 - (-rate * dt).exp();
+        self.gaze_w += (if self.gaze.is_some() { 1.0 } else { 0.0 } - self.gaze_w) * ease(4.0);
+        if let Some(g) = self.gaze {
+            self.gaze_now += (g.clamp(-1.4, 1.4) - self.gaze_now) * ease(5.0);
+        }
+        if self.gaze_w > 0.001 {
+            let g = -self.gaze_now * self.gaze_w;
+            k.head_yaw = k.head_yaw * (1.0 - self.gaze_w) + g * 0.75;
+            k.chest_twist += g * 0.25;
+        }
         if let Some(from) = self.from {
             self.blend += dt;
             let t = (self.blend / self.blend_len).min(1.0);
@@ -862,6 +903,9 @@ impl Biped {
         self.turn_w += (on(anim == "turn") - self.turn_w) * ease(22.0);
         let look = if anim == "look" { (PI * (input.time / 2.2).clamp(0.0, 1.0)).sin() } else { 0.0 };
         self.look_w += (look - self.look_w) * ease(5.0);
+        self.point_w += (on(anim == "point") - self.point_w) * ease(7.0);
+        self.cower_w += (on(anim == "cower") - self.cower_w) * ease(6.0);
+        self.bang_w += (on(anim == "bang") - self.bang_w) * ease(8.0);
         self.move_w += (smooth(0.08, 0.45, self.speed) - self.move_w) * ease(9.0);
         self.run_w += (smooth(input.walk * 1.05, input.run * 0.92, self.speed) - self.run_w) * ease(6.0);
         let (mw, rw, cw, pw) = (self.move_w, self.run_w, self.crouch_w, self.push_w);
@@ -942,11 +986,46 @@ impl Biped {
             elbow = lerp(elbow, 0.25, pw);
             upper += 0.35 * cw + 0.85 * self.turn_w - self.spring.0 * 3.0;
             elbow += 0.45 * cw + 0.3 * self.turn_w - self.spring.0 * 3.5 + 0.03 * breath * (1.0 - mw);
+            // Pointing (near arm), cowering (arms up before the face), banging on a door.
+            let (pw2, cw2, bw) = (if s == 0 { self.point_w } else { 0.0 }, self.cower_w, self.bang_w);
+            upper = lerp(upper, 1.45 + body, pw2);
+            elbow = lerp(elbow, 0.08, pw2);
+            upper = lerp(upper, 1.9 + 0.2 * s as f32, cw2);
+            elbow = lerp(elbow, 1.9, cw2);
+            let hit = (self.time * 8.5 + s as f32 * 1.6).sin();
+            upper = lerp(upper, 1.75 + 0.35 * hit, bw);
+            elbow = lerp(elbow, 0.7 + 0.45 * hit, bw);
             k.upper[s] = upper - body;
             k.elbow[s] = elbow;
             k.hand[s] = 0.15 * elbow;
         }
+        // Cowering leans back and sinks; banging leans in.
+        k.spine += 0.12 * self.cower_w - 0.1 * self.bang_w;
+        k.chest += 0.14 * self.cower_w - 0.12 * self.bang_w;
+        k.head += -0.25 * self.cower_w + 0.1 * self.point_w;
+        k.off.y -= 0.05 * self.cower_w;
         k
+    }
+
+    /// Sitting on something about knee high (a bunk, a bench): hunched, hands on the knees.
+    fn sit(&self, t: f32) -> K {
+        let breath = (TAU * self.time * 0.25).sin();
+        let seat = self.pelvis_rest.y - (self.l1 + self.l2) * 0.72;
+        K {
+            off: Vec3::new(-0.08, -seat, 0.0),
+            pelvis: 0.05,
+            spine: -0.18,
+            chest: -0.14 + 0.02 * breath,
+            neck: 0.1,
+            head: 0.12 + 0.04 * (t * 0.3).sin(),
+            thigh: [1.5, 1.42],
+            shin: [-1.45, -1.3],
+            foot: [-0.05, -0.12],
+            upper: [0.55, 0.5],
+            elbow: [0.85, 0.9],
+            hand: [0.2, 0.2],
+            ..K::default()
+        }
     }
 
     fn air(&mut self, input: &PuppetInput) -> K {
