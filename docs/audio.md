@@ -153,7 +153,7 @@ Layer types (fields: `sfx gens`):
 | `rumble` | blasts, thunder rolls, continuous rumbles | explosions, thunder, earthquakes |
 | `sample` | a recording (variants, region, loop with crossfade, speed) | anything recorded |
 | `grain` | granular texture from recordings | endless beds from short recordings |
-| `group`, `pick` | nested stacks; one of several per play | structure, alternatives |
+| `group`, `pick`, `first` | nested stacks; one of several per play; the first that can be built (recording, else generated) | structure, alternatives, fallbacks |
 
 Patch effects (`fx`): `eq {bands}`, `drive {amount, tone}`, `comp {threshold, ratio,
 attack, release, makeup}`, `room {size, wet, damp}` (early reflections: the sound happened
@@ -207,6 +207,7 @@ cargo run --release --example sfx -- list                       # built-in sound
 cargo run --release --example sfx -- render moloz:step/gravel   # 4 variants → shots/sfx/step_gravel.{wav,png}
 cargo run --release --example sfx -- render my.sfx.json --param rpm=0.1..0.9 --seconds 6
 cargo run --release --example sfx -- play moloz:door/wood_open  # through the speakers
+cargo run --release --example sfx -- compare moloz:impact/wood "kenney/impact-sounds/Audio/impactWood_medium_*.ogg"
 cargo run --release --example sfx -- check                      # parse + render every built-in
 ```
 
@@ -215,3 +216,13 @@ flatness (0 tonal..1 noise), flux (how much the spectrum moves), resonances, har
 series, octave band levels, and warnings: clipping, clicks, cut-off endings, static
 spectra, clean harmonic stacks ("may sound like an oscillator"), near-identical variants.
 The PNG shows the waveform and a log-frequency spectrogram (30 Hz–20 kHz).
+
+`compare` renders a sound and a reference (a patch or a recording) dry, several times,
+and prints their octave-band shapes side by side, the difference per band, centroid,
+flatness, T60, length, attack, a spectral shape error (under ~4 dB close, under ~8 near)
+and hints (too bright, no weight, rings too long, too tonal). The material table of
+`impact` was tuned this way against recordings: real knocks and steps put their energy in
+the low hundreds of hertz, fall 15–25 dB per octave above ~1 kHz, carry a low thump of
+the hit's momentum and stop ringing quickly unless hanging free. The built-in footsteps
+and impacts prefer a recording from the library (`first`) and add generated layers for
+weight and variety; without the library they are fully generated.

@@ -4,12 +4,9 @@
   "vary": {"pitch": 1.0, "gain": 1.5},
   "spatial": {"near": 1.0, "far": 25},
   "layers": [
-    {"note": "the ground", "type": "impact", "material": "dirt", "size": {"rand": [0.5, 0.9]}, "hardness": 0.35, "noise": 1.5,
-     "force": {"param": "weight", "map": [[0, 0.25], [1, 1]]}},
-    {"note": "sole", "type": "impact", "material": "rubber", "size": 0.07, "hardness": 0.5, "force": {"param": "weight", "map": [[0, 0.15], [1, 0.6]]}, "gain": {"param": "bare", "map": [[0, -9], [1, -60]]}},
-    {"note": "crumbs and grit", "type": "scatter", "material": ["dirt", "stone"], "size": {"rand": [0.05, 0.1]}, "count": {"rand": [5, 12]}, "spread": {"rand": [0.08, 0.15]}, "hardness": 0.4, "dynamics": 0.8,
-     "force": {"param": "weight", "map": [[0, 0.1], [1, 0.6]]}, "gain": -9},
-    {"note": "toe pushes off", "type": "friction", "kind": "scrape", "material": "dirt", "size": 0.5, "roughness": 0.9, "at": {"rand": [0.08, 0.13]},
-     "speed": [[0, 0], [0.02, 0.6], [0.1, 0]], "pressure": {"param": "weight", "map": [[0, 0.1], [1, 0.6]]}, "dur": 0.11, "gain": -16}
+    {"note": "the ground", "type": "impact", "material": "dirt", "size": {"rand": [0.375, 0.675]}, "hardness": 0.35, "noise": 1.5, "force": {"param": "weight", "map": [[0, 0.25], [1, 1]]}},
+    {"note": "sole", "type": "impact", "material": "rubber", "size": 0.05444, "hardness": 0.5, "force": {"param": "weight", "map": [[0, 0.15], [1, 0.6]]}, "gain": {"param": "bare", "map": [[0, -9], [1, -60]]}},
+    {"note": "crumbs and grit", "type": "scatter", "material": ["dirt", "stone"], "size": {"rand": [0.03122, 0.06245]}, "count": {"rand": [5, 12]}, "spread": {"rand": [0.08, 0.15]}, "hardness": 0.4, "dynamics": 0.8, "force": {"param": "weight", "map": [[0, 0.1], [1, 0.6]]}, "gain": -9},
+    {"note": "toe pushes off", "type": "friction", "kind": "scrape", "material": "dirt", "size": 0.375, "roughness": 0.9, "at": {"rand": [0.08, 0.13]}, "speed": [[0, 0], [0.02, 0.6], [0.1, 0]], "pressure": {"param": "weight", "map": [[0, 0.1], [1, 0.6]]}, "dur": 0.11, "gain": -16}
   ]
 }

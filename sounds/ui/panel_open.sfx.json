@@ -4,9 +4,8 @@
   "vary": {"pitch": 0.6, "gain": 1.0},
   "gain": -6,
   "layers": [
-    {"note": "sheet sliding out", "type": "friction", "kind": "scrape", "material": "cardboard", "size": 0.3, "roughness": 0.4, "speed": [[0, 0], [0.12, 0.7], [0.18, 0]], "pressure": 0.4, "dur": 0.19,
-     "filter": [["hp", 500], ["peak", 3500, 0.8, 3]], "gain": -4},
-    {"note": "lands", "type": "impact", "material": "cardboard", "shape": "plate", "size": 0.25, "at": 0.17, "hardness": 0.4, "force": 0.5, "gain": -2},
-    {"type": "impact", "material": "wood", "shape": "plate", "size": 0.4, "at": 0.172, "hardness": 0.4, "force": 0.3, "gain": -12}
+    {"note": "sheet sliding out", "type": "friction", "kind": "scrape", "material": "cardboard", "size": 0.19286, "roughness": 0.4, "speed": [[0, 0], [0.12, 0.7], [0.18, 0]], "pressure": 0.4, "dur": 0.19, "filter": [["hp", 500], ["peak", 3500, 0.8, 3]], "gain": -4},
+    {"note": "lands", "type": "impact", "material": "cardboard", "shape": "plate", "size": 0.16071, "at": 0.17, "hardness": 0.4, "force": 0.5, "gain": -2, "thump": 0},
+    {"type": "impact", "material": "wood", "shape": "plate", "size": 0.21176, "at": 0.172, "hardness": 0.4, "force": 0.3, "gain": -12, "thump": 0}
   ]
 }

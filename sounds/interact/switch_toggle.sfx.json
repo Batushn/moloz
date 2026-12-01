@@ -4,9 +4,11 @@
   "spatial": {"near": 1.2, "far": 25},
   "gain": 3,
   "layers": [
-    {"note": "lever passes over centre and snaps (~3.5 kHz)", "type": "impact", "material": "plastic", "shape": "bar", "size": {"rand": [0.065, 0.08]}, "hardness": 1.0, "force": 0.8, "noise": 1.6, "gain": -2},
+    {"note": "lever passes over centre and snaps (~3.5 kHz)", "type": "impact", "material": "plastic", "shape": "bar", "size": {"rand": [0.04, 0.04923]}, "hardness": 1.0, "force": 0.8, "noise": 1.6, "gain": -2},
     {"note": "spring and contacts", "type": "impact", "material": "metal", "shape": "bar", "size": {"rand": [0.04, 0.05]}, "at": 0.002, "hardness": 1.0, "force": 0.5, "ring": 0.3, "gain": -10},
     {"note": "box it sits in", "type": "impact", "material": "metal", "shape": "shell", "size": {"rand": [0.12, 0.18]}, "at": 0.002, "hardness": 0.6, "force": 0.4, "ring": 0.3, "damp": 0.5, "gain": -12}
   ],
-  "fx": [{"type": "room", "size": 3, "wet": 0.15, "damp": 0.5}]
+  "fx": [
+    {"type": "room", "size": 3, "wet": 0.15, "damp": 0.5}
+  ]
 }

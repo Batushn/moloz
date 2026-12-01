@@ -3,9 +3,9 @@
   "bus": "ui",
   "vary": {"pitch": 1.5, "gain": 1.5},
   "cooldown": 0.04,
-  "gain": 4,
+  "gain": 9,
   "layers": [
-    {"note": "soft tap (~4 kHz, soft contact keeps it dull)", "type": "impact", "material": "plastic", "shape": "plate", "size": {"rand": [0.06, 0.075]}, "hardness": 0.25, "force": 0.5, "ring": 0.4, "filter": ["hp", 600]},
+    {"note": "soft tap (~4 kHz, soft contact keeps it dull)", "type": "impact", "material": "plastic", "shape": "plate", "size": {"rand": [0.03692, 0.04615]}, "hardness": 0.25, "force": 0.5, "ring": 0.4, "filter": ["hp", 600], "thump": 0},
     {"note": "a breath of brushing", "type": "friction", "kind": "scrape", "material": "cloth", "size": 0.2, "roughness": 0.3, "speed": [[0, 0], [0.01, 0.5], [0.05, 0]], "pressure": 0.3, "dur": 0.05, "filter": ["hp", 2000], "gain": -6}
   ]
 }

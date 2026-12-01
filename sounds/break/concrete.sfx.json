@@ -4,13 +4,13 @@
   "vary": {"pitch": 1.0, "gain": 1.5},
   "spatial": {"near": 2, "far": 80},
   "layers": [
-    {"note": "the blow", "type": "impact", "material": "concrete", "shape": "block", "size": {"rand": [0.8, 1.5]}, "force": "$power", "hardness": 0.9, "noise": 1.8, "gain": -2},
-    {"note": "crack running through the block", "type": "scatter", "material": "concrete", "size": 0.01, "count": {"rand": [20, 35]}, "spread": 0.06, "shape": "even", "hardness": 1.0, "force": "$power", "noise": 2.0, "gain": -7},
-    {"note": "chunks fall and thud on the floor", "type": "scatter", "material": ["concrete", "stone"], "size": {"rand": [0.07, 0.14]}, "size_spread": 3, "count": {"rand": [8, 14]}, "spread": {"rand": [0.5, 0.8]}, "dynamics": 0.4,
-     "hardness": 0.7, "at": 0.08, "force": "$power", "surface": "concrete", "surface_size": {"rand": [1.2, 2.2]}, "surface_gain": 1.2, "gain": -6},
-    {"note": "gravel and grit", "type": "scatter", "material": ["concrete", "stone"], "size": 0.012, "size_spread": 4, "count": {"rand": [25, 40]}, "spread": {"rand": [0.7, 1.1]}, "dynamics": 0.7, "at": 0.1,
-     "force": {"param": "power", "map": [[0, 0], [1, 0.6]]}, "gain": -12},
-    {"note": "dust settles", "type": "scatter", "material": "stone", "size": 0.002, "count": {"rand": [30, 50]}, "spread": 1.6, "dynamics": 0.9, "at": 0.4, "force": {"param": "power", "map": [[0, 0], [1, 0.35]]}, "gain": -20}
+    {"note": "the blow", "type": "impact", "material": "concrete", "shape": "block", "size": {"rand": [0.42105, 0.78947]}, "force": "$power", "hardness": 0.9, "noise": 1.8, "gain": -2},
+    {"note": "crack running through the block", "type": "scatter", "material": "concrete", "size": 0.00526, "count": {"rand": [20, 35]}, "spread": 0.06, "shape": "even", "hardness": 1.0, "force": "$power", "noise": 2.0, "gain": -7},
+    {"note": "chunks fall and thud on the floor", "type": "scatter", "material": ["concrete", "stone"], "size": {"rand": [0.03662, 0.07324]}, "size_spread": 3, "count": {"rand": [8, 14]}, "spread": {"rand": [0.5, 0.8]}, "dynamics": 0.4, "hardness": 0.7, "at": 0.08, "force": "$power", "surface": "concrete", "surface_size": {"rand": [0.63158, 1.15789]}, "surface_gain": 1.2, "gain": -6},
+    {"note": "gravel and grit", "type": "scatter", "material": ["concrete", "stone"], "size": 0.00628, "size_spread": 4, "count": {"rand": [25, 40]}, "spread": {"rand": [0.7, 1.1]}, "dynamics": 0.7, "at": 0.1, "force": {"param": "power", "map": [[0, 0], [1, 0.6]]}, "gain": -12},
+    {"note": "dust settles", "type": "scatter", "material": "stone", "size": 0.00104, "count": {"rand": [30, 50]}, "spread": 1.6, "dynamics": 0.9, "at": 0.4, "force": {"param": "power", "map": [[0, 0], [1, 0.35]]}, "gain": -20}
   ],
-  "fx": [{"type": "room", "size": 6, "wet": 0.22, "damp": 0.4}]
+  "fx": [
+    {"type": "room", "size": 6, "wet": 0.22, "damp": 0.4}
+  ]
 }

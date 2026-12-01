@@ -4,12 +4,13 @@
   "gain": -7,
   "spatial": {"near": 2, "far": 80},
   "layers": [
-    {"note": "hinge groan as it swings", "type": "friction", "kind": "creak", "material": "metal", "shape": "plate", "size": {"rand": [0.5, 0.9]}, "speed": [[0, 0], [0.2, 0.5], [0.6, 0.3], [0.7, 0]], "pressure": 0.7, "rate": [10, 120], "jitter": 0.6, "ring": 0.25, "dur": 0.7,
-     "filter": [["hp", 90], ["lp", 5000]], "gain": -16, "chance": 0.7},
+    {"note": "hinge groan as it swings", "type": "friction", "kind": "creak", "material": "metal", "shape": "plate", "size": {"rand": [0.5, 0.9]}, "speed": [[0, 0], [0.2, 0.5], [0.6, 0.3], [0.7, 0]], "pressure": 0.7, "rate": [10, 120], "jitter": 0.6, "ring": 0.25, "dur": 0.7, "filter": [["hp", 90], ["lp", 5000]], "gain": -16, "chance": 0.7},
     {"note": "the leaf clangs into the frame", "type": "impact", "material": "metal", "shape": "plate", "size": {"rand": [1.8, 2.4]}, "at": 0.68, "hardness": 0.7, "force": 0.9, "ring": 0.6, "damp": 0.2, "noise": 1.4, "gain": -2},
-    {"note": "the frame and the wall it is set in", "type": "impact", "material": "concrete", "size": {"rand": [2.5, 3.5]}, "at": 0.685, "hardness": 0.5, "force": 0.8, "gain": -6},
+    {"note": "the frame and the wall it is set in", "type": "impact", "material": "concrete", "size": {"rand": [1.31579, 1.84211]}, "at": 0.685, "hardness": 0.5, "force": 0.8, "gain": -6},
     {"note": "bolt shoots home", "type": "impact", "material": "metal", "shape": "bar", "size": {"rand": [0.12, 0.18]}, "at": {"rand": [0.72, 0.78]}, "hardness": 1.0, "force": 0.7, "ring": 0.4, "gain": -6},
     {"note": "handle springs back", "type": "impact", "material": "metal", "shape": "bar", "size": 0.1, "at": {"rand": [0.85, 0.95]}, "hardness": 0.8, "force": 0.4, "ring": 0.3, "gain": -14}
   ],
-  "fx": [{"type": "room", "size": 6, "wet": 0.35, "damp": 0.3}]
+  "fx": [
+    {"type": "room", "size": 6, "wet": 0.35, "damp": 0.3}
+  ]
 }

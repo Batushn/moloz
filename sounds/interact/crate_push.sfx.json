@@ -5,11 +5,11 @@
   "spatial": {"near": 1.5, "far": 40},
   "gain": -12,
   "layers": [
-    {"note": "wood dragging on concrete, through the crate's body", "type": "friction", "kind": "scrape", "material": "wood", "shape": "plate", "size": {"rand": [0.7, 1.0]}, "roughness": 0.9,
-     "speed": "$speed", "pressure": 0.9, "ring": 0.6, "direct": 0.8, "filter": ["hp", 90], "gain": -4},
-    {"note": "stick-slip judder: the crate hops at low speed", "type": "friction", "kind": "creak", "material": "wood", "shape": "plate", "size": {"rand": [0.7, 1.0]}, "speed": {"param": "speed", "map": [[0, 0], [0.05, 0.05], [0.4, 0.2], [1, 0.3]]},
-     "pressure": 1.0, "rate": [6, 30], "jitter": 0.9, "ring": 1.0, "gain": -4},
-    {"note": "grit crunching under the edge", "type": "scatter", "material": "stone", "size": 0.08, "rate": {"param": "speed", "map": [[0, 0], [1, 30]]}, "dynamics": 0.8, "force": 0.4, "gain": -8}
+    {"note": "wood dragging on concrete, through the crate's body", "type": "friction", "kind": "scrape", "material": "wood", "shape": "plate", "size": {"rand": [0.37059, 0.52941]}, "roughness": 0.9, "speed": "$speed", "pressure": 0.9, "ring": 0.6, "direct": 0.8, "filter": ["hp", 90], "gain": -4},
+    {"note": "stick-slip judder: the crate hops at low speed", "type": "friction", "kind": "creak", "material": "wood", "shape": "plate", "size": {"rand": [0.37059, 0.52941]}, "speed": {"param": "speed", "map": [[0, 0], [0.05, 0.05], [0.4, 0.2], [1, 0.3]]}, "pressure": 1.0, "rate": [6, 30], "jitter": 0.9, "ring": 1.0, "gain": -4},
+    {"note": "grit crunching under the edge", "type": "scatter", "material": "stone", "size": 0.0416, "rate": {"param": "speed", "map": [[0, 0], [1, 30]]}, "dynamics": 0.8, "force": 0.4, "gain": -8}
   ],
-  "fx": [{"type": "room", "size": 4, "wet": 0.22, "damp": 0.4}]
+  "fx": [
+    {"type": "room", "size": 4, "wet": 0.22, "damp": 0.4}
+  ]
 }

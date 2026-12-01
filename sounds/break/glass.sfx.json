@@ -4,14 +4,13 @@
   "vary": {"pitch": 1.0, "gain": 1.5},
   "spatial": {"near": 1.5, "far": 60},
   "layers": [
-    {"note": "the hit that breaks it", "type": "impact", "material": "glass", "shape": "plate", "size": {"rand": [0.25, 0.5]}, "force": "$power", "hardness": 1.0, "ring": 0.15, "noise": 2.0, "gain": -2},
-    {"note": "the crack running through: a tearing burst of tiny fractures", "type": "scatter", "material": "glass", "size": 0.004, "size_spread": 2, "count": {"rand": [25, 40]}, "spread": 0.03, "shape": "even", "hardness": 1.0, "ring": 0.3,
-     "force": "$power", "noise": 2.0, "gain": -6},
-    {"note": "shards fly and hit each other", "type": "scatter", "material": "glass", "size": {"rand": [0.13, 0.2]}, "size_spread": 3, "count": {"rand": [40, 60]}, "spread": {"rand": [0.3, 0.45]}, "dynamics": 0.6, "hardness": 1.0, "ring": 0.8,
-     "modes": 3, "shape_of": "plate", "pool": 32, "at": 0.01, "force": "$power", "gain": -3},
-    {"note": "pieces land and tinkle on the floor", "type": "scatter", "material": "glass", "size": {"rand": [0.12, 0.18]}, "size_spread": 3, "count": {"rand": [25, 40]}, "spread": {"rand": [0.8, 1.2]}, "shape": "decay", "dynamics": 0.8,
-     "hardness": 0.9, "ring": 0.6, "shape_of": "plate", "at": 0.25, "force": {"param": "power", "map": [[0, 0], [1, 0.6]]}, "surface": "concrete", "surface_gain": 0.15, "gain": -8},
-    {"note": "a last straggler", "type": "impact", "material": "glass", "shape": "plate", "size": {"rand": [0.12, 0.2]}, "at": {"rand": [1.1, 1.6]}, "force": 0.3, "hardness": 0.9, "ring": 0.4, "chance": 0.7, "gain": -14}
+    {"note": "the hit that breaks it", "type": "impact", "material": "glass", "shape": "plate", "size": {"rand": [0.08333, 0.16667]}, "force": "$power", "hardness": 1.0, "ring": 0.15, "noise": 2.0, "gain": -2},
+    {"note": "the crack running through: a tearing burst of tiny fractures", "type": "scatter", "material": "glass", "size": 0.00133, "size_spread": 2, "count": {"rand": [25, 40]}, "spread": 0.03, "shape": "even", "hardness": 1.0, "ring": 0.3, "force": "$power", "noise": 2.0, "gain": -6},
+    {"note": "shards fly and hit each other", "type": "scatter", "material": "glass", "size": {"rand": [0.04333, 0.06667]}, "size_spread": 3, "count": {"rand": [40, 60]}, "spread": {"rand": [0.3, 0.45]}, "dynamics": 0.6, "hardness": 1.0, "ring": 0.8, "modes": 3, "shape_of": "plate", "pool": 32, "at": 0.01, "force": "$power", "gain": -3},
+    {"note": "pieces land and tinkle on the floor", "type": "scatter", "material": "glass", "size": {"rand": [0.04, 0.06]}, "size_spread": 3, "count": {"rand": [25, 40]}, "spread": {"rand": [0.8, 1.2]}, "shape": "decay", "dynamics": 0.8, "hardness": 0.9, "ring": 0.6, "shape_of": "plate", "at": 0.25, "force": {"param": "power", "map": [[0, 0], [1, 0.6]]}, "surface": "concrete", "surface_gain": 0.15, "gain": -8, "surface_size": 0.78947},
+    {"note": "a last straggler", "type": "impact", "material": "glass", "shape": "plate", "size": {"rand": [0.04, 0.06667]}, "at": {"rand": [1.1, 1.6]}, "force": 0.3, "hardness": 0.9, "ring": 0.4, "chance": 0.7, "gain": -14}
   ],
-  "fx": [{"type": "room", "size": 4, "wet": 0.22, "damp": 0.35}]
+  "fx": [
+    {"type": "room", "size": 4, "wet": 0.22, "damp": 0.35}
+  ]
 }

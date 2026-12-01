@@ -4,14 +4,13 @@
   "vary": {"pitch": 1.0, "gain": 1.5},
   "spatial": {"near": 1.5, "far": 60},
   "layers": [
-    {"note": "the blow", "type": "impact", "material": "wood", "shape": "plate", "size": {"rand": [0.5, 0.9]}, "force": "$power", "hardness": 0.7, "noise": 1.4, "gain": -3},
-    {"note": "fibres tearing: fast, ragged stick-slip", "type": "friction", "kind": "creak", "material": "wood", "shape": "bar", "size": {"rand": [0.2, 0.35]}, "at": 0.01, "speed": [[0, 1.0], [0.06, 0.7], [0.16, 0.2], [0.2, 0]],
-     "pressure": 1.0, "rate": [300, 900], "jitter": 1.0, "dur": 0.2, "gain": -12},
-    {"note": "the snap", "type": "impact", "material": "wood", "shape": "bar", "size": {"rand": [0.3, 0.6]}, "at": {"rand": [0.08, 0.16]}, "force": "$power", "hardness": 1.0, "noise": 2.0, "gain": -2},
-    {"note": "splinters", "type": "scatter", "material": "wood", "size": {"rand": [0.02, 0.04]}, "size_spread": 4, "count": {"rand": [12, 22]}, "spread": {"rand": [0.4, 0.7]}, "dynamics": 0.6, "hardness": 0.8, "shape_of": "bar",
-     "at": 0.1, "force": {"param": "power", "map": [[0, 0], [1, 0.7]]}, "surface": "wood", "surface_size": 1.5, "surface_gain": 0.6, "gain": -8},
-    {"note": "a broken board lands", "type": "impact", "material": "wood", "shape": "plate", "size": {"rand": [0.4, 0.8]}, "at": {"rand": [0.45, 0.7]}, "force": {"param": "power", "map": [[0, 0], [1, 0.5]]}, "hardness": 0.5,
-     "bounces": 1, "bounce_time": 0.09, "restitution": 0.3, "gain": -6}
+    {"note": "the blow", "type": "impact", "material": "wood", "shape": "plate", "size": {"rand": [0.26471, 0.47647]}, "force": "$power", "hardness": 0.7, "noise": 1.4, "gain": -3},
+    {"note": "fibres tearing: fast, ragged stick-slip", "type": "friction", "kind": "creak", "material": "wood", "shape": "bar", "size": {"rand": [0.10588, 0.18529]}, "at": 0.01, "speed": [[0, 1.0], [0.06, 0.7], [0.16, 0.2], [0.2, 0]], "pressure": 1.0, "rate": [300, 900], "jitter": 1.0, "dur": 0.2, "gain": -12},
+    {"note": "the snap", "type": "impact", "material": "wood", "shape": "bar", "size": {"rand": [0.15882, 0.31765]}, "at": {"rand": [0.08, 0.16]}, "force": "$power", "hardness": 1.0, "noise": 2.0, "gain": -2},
+    {"note": "splinters", "type": "scatter", "material": "wood", "size": {"rand": [0.01059, 0.02118]}, "size_spread": 4, "count": {"rand": [12, 22]}, "spread": {"rand": [0.4, 0.7]}, "dynamics": 0.6, "hardness": 0.8, "shape_of": "bar", "at": 0.1, "force": {"param": "power", "map": [[0, 0], [1, 0.7]]}, "surface": "wood", "surface_size": 0.79412, "surface_gain": 0.6, "gain": -8},
+    {"note": "a broken board lands", "type": "impact", "material": "wood", "shape": "plate", "size": {"rand": [0.21176, 0.42353]}, "at": {"rand": [0.45, 0.7]}, "force": {"param": "power", "map": [[0, 0], [1, 0.5]]}, "hardness": 0.5, "bounces": 1, "bounce_time": 0.09, "restitution": 0.3, "gain": -6}
   ],
-  "fx": [{"type": "room", "size": 4, "wet": 0.2, "damp": 0.45}]
+  "fx": [
+    {"type": "room", "size": 4, "wet": 0.2, "damp": 0.45}
+  ]
 }

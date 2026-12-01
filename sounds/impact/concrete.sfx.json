@@ -4,10 +4,12 @@
   "vary": {"pitch": 1.5, "gain": 1.5},
   "spatial": {"near": 1.5, "far": 60},
   "layers": [
-    {"type": "impact", "material": "concrete", "shape": "block", "size": {"rand": [0.4, 1.0], "log": true}, "force": "$power", "hardness": {"rand": [0.6, 0.9]}, "noise": 1.3, "gain": -3},
-    {"note": "the slab", "type": "impact", "material": "concrete", "shape": "plate", "size": {"rand": [2.0, 3.5]}, "force": {"param": "power", "map": [[0, 0.05], [1, 0.8]]}, "hardness": 0.3, "gain": -8},
-    {"note": "chips", "type": "scatter", "material": ["concrete", "stone"], "size": 0.008, "count": {"rand": [5, 14]}, "spread": 0.25, "force": {"param": "power", "map": [[0, 0], [1, 0.6]]}, "gain": -13},
-    {"note": "dust trickle", "type": "scatter", "material": "stone", "size": 0.002, "count": {"rand": [10, 20]}, "spread": 0.6, "shape": "decay", "dynamics": 0.9, "at": 0.05, "force": {"param": "power", "map": [[0, 0], [1, 0.3]]}, "gain": -22}
+    {"type": "impact", "material": "concrete", "shape": "block", "size": {"rand": [0.21053, 0.52632], "log": true}, "force": "$power", "hardness": {"rand": [0.6, 0.9]}, "noise": 1.3, "gain": -3},
+    {"note": "the slab", "type": "impact", "material": "concrete", "shape": "plate", "size": {"rand": [1.05263, 1.84211]}, "force": {"param": "power", "map": [[0, 0.05], [1, 0.8]]}, "hardness": 0.3, "gain": -8},
+    {"note": "chips", "type": "scatter", "material": ["concrete", "stone"], "size": 0.00419, "count": {"rand": [5, 14]}, "spread": 0.25, "force": {"param": "power", "map": [[0, 0], [1, 0.6]]}, "gain": -13},
+    {"note": "dust trickle", "type": "scatter", "material": "stone", "size": 0.00104, "count": {"rand": [10, 20]}, "spread": 0.6, "shape": "decay", "dynamics": 0.9, "at": 0.05, "force": {"param": "power", "map": [[0, 0], [1, 0.3]]}, "gain": -22}
   ],
-  "fx": [{"type": "room", "size": 5, "wet": 0.2, "damp": 0.4}]
+  "fx": [
+    {"type": "room", "size": 5, "wet": 0.2, "damp": 0.4}
+  ]
 }

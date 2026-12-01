@@ -3,14 +3,19 @@
 //! hardness of the contact) decides which modes it reaches, plus the broadband noise of
 //! the contact itself. Bounces re-strike the same object.
 
-use super::super::dsp::{contact, Mode, Noise, Rng, Svf};
+use super::super::dsp::{contact, Mode, Noise, OnePole, Rng, Svf};
 use super::super::patch::{Build, Cx, Gen, Num, Spec};
 use anyhow::{anyhow, Result};
 
-pub const IMPACT_DOC: &str = "A struck object (modal synthesis). material: wood, metal, glass, stone, concrete, ceramic, plastic, rubber, dirt, flesh, cardboard, cloth, ice (a list picks one per play). shape: bar, plate, shell (hollow: pots, barrels, bells), tube, block (solid chunks), membrane (drums, stretched skins). size: metres (sets the pitch; 0.05 a coin, 0.3 a box, 2 a door). freq: override the fundamental (Hz). force: 0..1 hit strength (loudness and brightness; may be \"$power\"). hardness: 0..1 of what hits it (0 a hand or rubber, 1 a hammer). ring: × the material's ring time. damp: 0..1 held or resting on something. noise: × the contact noise. modes: number of modes (default per material). spread: random detuning of modes (0..0.1). bounces: count of re-strikes, bounce_time: first gap (s), restitution: 0..1 (gap and strength ratio per bounce).";
+pub const IMPACT_DOC: &str = "A struck object (modal synthesis). material: wood, metal, glass, stone, concrete, ceramic, plastic, rubber, dirt, flesh, cardboard, cloth, ice (a list picks one per play). shape: bar, plate, shell (hollow: pots, barrels, bells), tube, block (solid chunks), membrane (drums, stretched skins). size: metres (sets the pitch; 0.05 a coin, 0.3 a box, 2 a door). freq: override the fundamental (Hz). force: 0..1 hit strength (loudness and brightness; may be \"$power\"). hardness: 0..1 of what hits it (0 a hand or rubber, 1 a hammer). ring: × the material's ring time. damp: 0..1 held or resting on something. noise: × the contact noise. modes: number of modes (default per material). spread: random detuning of modes (0..0.1). bounces: count of re-strikes, bounce_time: first gap (s), restitution: 0..1 (gap and strength ratio per bounce). thump: × the low thump given to what it hits (0 for things hanging free).";
 
-/// Acoustic material: how high a 1 m object sounds, how long and how its modes ring, and
-/// the colour of its contact noise.
+/// Acoustic material: how high a 1 m object sounds, how long and how its modes ring, how
+/// fast its spectrum falls, how soft the contact is, the colour of its contact noise and
+/// the weight of the thump it gives what it hits.
+///
+/// Tuned against recordings (`sfx compare`): real knocks put most of their energy in the
+/// low hundreds of hertz and fall 15–25 dB per octave above ~1 kHz; a struck object that
+/// is not hanging free stops ringing within a fraction of a second.
 #[derive(Clone, Copy, Debug)]
 pub struct Material {
     /// Fundamental (Hz) of a 1 m object; scales as 1/size.
@@ -23,30 +28,35 @@ pub struct Material {
     pub spread: f32,
     /// Explicit modes.
     pub modes: usize,
-    /// High-mode amplitude tilt (bigger = duller).
+    /// High-mode amplitude tilt (amplitude ∝ ratio^-tilt).
     pub tilt: f32,
-    /// Contact noise: level, centre frequency, decay (s).
+    /// Contact softness (0 = glassy hard .. 2 = soft); longer, duller contacts.
+    pub soft: f32,
+    /// Contact noise: level, low-pass cut-off (Hz), decay (s).
     pub noise: (f32, f32, f32),
+    /// The low thump of momentum given to what is hit and to the air: level, Hz.
+    pub thump: (f32, f32),
     pub shape: &'static str,
 }
 
 pub fn material(name: &str) -> Option<Material> {
-    let m = |f1, ring, fdamp, spread, modes, tilt, noise, shape| Material { f1, ring, fdamp, spread, modes, tilt, noise, shape };
+    #[allow(clippy::too_many_arguments)]
+    let m = |f1, ring, fdamp, spread, modes, tilt, soft, noise, thump, shape| Material { f1, ring, fdamp, spread, modes, tilt, soft, noise, thump, shape };
     Some(match name {
-        "metal" | "steel" | "iron" => m(260.0, 3.0, 4500.0, 0.006, 36, 0.35, (0.25, 5500.0, 0.006), "plate"),
-        "tin" | "sheet" => m(180.0, 1.2, 3000.0, 0.01, 40, 0.3, (0.4, 4500.0, 0.008), "plate"),
-        "glass" => m(900.0, 1.6, 7000.0, 0.004, 24, 0.3, (0.2, 7000.0, 0.003), "shell"),
-        "ceramic" | "porcelain" => m(700.0, 0.7, 4000.0, 0.01, 20, 0.5, (0.3, 5000.0, 0.004), "shell"),
-        "ice" => m(600.0, 0.5, 5000.0, 0.02, 18, 0.5, (0.4, 6000.0, 0.004), "block"),
-        "wood" => m(170.0, 0.16, 900.0, 0.03, 16, 0.9, (0.6, 2400.0, 0.012), "plate"),
-        "plastic" => m(260.0, 0.1, 1300.0, 0.03, 14, 0.9, (0.5, 3200.0, 0.008), "shell"),
-        "stone" | "rock" => m(500.0, 0.09, 2200.0, 0.05, 12, 0.8, (0.9, 3000.0, 0.01), "block"),
-        "concrete" | "brick" => m(380.0, 0.07, 1600.0, 0.06, 12, 1.0, (1.0, 2200.0, 0.014), "block"),
-        "cardboard" | "paper" => m(140.0, 0.05, 700.0, 0.06, 10, 1.1, (0.9, 1800.0, 0.02), "plate"),
-        "rubber" => m(90.0, 0.04, 400.0, 0.06, 8, 1.6, (0.5, 900.0, 0.02), "block"),
-        "dirt" | "earth" | "sand" | "grass" | "snow" => m(60.0, 0.035, 300.0, 0.1, 8, 1.6, (1.2, 900.0, 0.035), "block"),
-        "flesh" | "body" => m(45.0, 0.05, 280.0, 0.08, 8, 1.8, (1.0, 600.0, 0.03), "block"),
-        "cloth" | "fabric" => m(80.0, 0.02, 300.0, 0.1, 6, 2.0, (1.0, 1500.0, 0.03), "block"),
+        "metal" | "steel" | "iron" => m(260.0, 1.3, 3500.0, 0.006, 36, 0.75, 0.35, (0.3, 4500.0, 0.006), (0.35, 95.0), "plate"),
+        "tin" | "sheet" => m(180.0, 0.6, 2000.0, 0.01, 40, 1.0, 0.3, (0.8, 3000.0, 0.01), (0.8, 110.0), "plate"),
+        "glass" => m(300.0, 0.9, 3500.0, 0.004, 24, 1.1, 0.3, (0.3, 4000.0, 0.003), (0.9, 140.0), "shell"),
+        "ceramic" | "porcelain" => m(350.0, 0.45, 3000.0, 0.01, 20, 0.95, 0.5, (0.35, 4000.0, 0.004), (0.4, 130.0), "shell"),
+        "ice" => m(350.0, 0.35, 3500.0, 0.02, 18, 1.0, 0.5, (0.45, 4500.0, 0.004), (0.4, 120.0), "block"),
+        "wood" => m(90.0, 0.3, 600.0, 0.03, 16, 1.7, 0.9, (0.55, 1300.0, 0.014), (0.6, 120.0), "plate"),
+        "plastic" => m(160.0, 0.12, 1000.0, 0.03, 14, 1.5, 0.9, (0.5, 2200.0, 0.009), (0.5, 110.0), "shell"),
+        "stone" | "rock" => m(260.0, 0.1, 1300.0, 0.05, 12, 1.7, 0.8, (0.8, 2000.0, 0.012), (0.7, 85.0), "block"),
+        "concrete" | "brick" => m(200.0, 0.08, 900.0, 0.06, 12, 1.9, 1.0, (0.85, 1500.0, 0.016), (0.85, 75.0), "block"),
+        "cardboard" | "paper" => m(90.0, 0.06, 500.0, 0.06, 10, 2.0, 1.1, (0.8, 1400.0, 0.022), (0.7, 90.0), "plate"),
+        "rubber" => m(70.0, 0.05, 350.0, 0.06, 8, 2.2, 1.6, (0.4, 800.0, 0.02), (0.9, 80.0), "block"),
+        "dirt" | "earth" | "sand" | "grass" | "snow" => m(45.0, 0.04, 260.0, 0.1, 8, 2.2, 1.6, (1.0, 900.0, 0.035), (1.0, 60.0), "block"),
+        "flesh" | "body" => m(40.0, 0.05, 250.0, 0.08, 8, 2.4, 1.8, (0.9, 650.0, 0.03), (1.1, 70.0), "block"),
+        "cloth" | "fabric" => m(80.0, 0.025, 300.0, 0.1, 6, 2.6, 2.0, (1.0, 1300.0, 0.03), (0.6, 80.0), "block"),
         _ => return None,
     })
 }
@@ -143,6 +153,9 @@ pub struct Impact {
     strikes: Vec<(f32, f32, f32)>,
     noise: Noise,
     nfilt: [Svf; 2],
+    nhp: [OnePole; 2],
+    thump: Mode,
+    thump_base: (f32, f32),
     nlevel: f32,
     ndecay: f32,
     t: f32,
@@ -156,6 +169,7 @@ impl Impact {
         for (m, (f, d)) in self.modes.iter_mut().zip(&self.base) {
             m.tune(f * pitch, *d, self.sr);
         }
+        self.thump.tune(self.thump_base.0 * pitch.sqrt(), self.thump_base.1, self.sr);
         self.pitch = pitch;
     }
 }
@@ -172,7 +186,10 @@ impl Gen for Impact {
             // Contact force: the sum of the strikes in progress.
             let mut x = 0.0;
             let mut nx = 0.0;
+            // Harder hits are shorter contacts (Hertzian: ∝ v^-1/5), so they reach higher modes.
+            let wk = (0.25 + force).powf(-0.25);
             for &(t0, amp, w) in &self.strikes {
+                let w = w * wk;
                 let tt = self.t - t0;
                 if tt >= 0.0 {
                     if tt <= w {
@@ -193,18 +210,23 @@ impl Gen for Impact {
                 l += y * (1.0 - p);
                 r += y * (1.0 + p);
             }
+            let th = self.thump.run(x);
+            l += th;
+            r += th;
             if nx > 1e-5 {
+                // Contact noise: pink, low-passed by the material (real contact noise is dull),
+                // decorrelated between the ears.
                 let n = nx * force * self.nlevel;
-                let (a, b) = (self.noise.white(), self.noise.white());
-                l += self.nfilt[0].bp(a) * n;
-                r += self.nfilt[1].bp(a * 0.7 + b * 0.3) * n;
+                let (a, b) = (self.noise.pink(), self.noise.pink());
+                l += self.nhp[0].hp(self.nfilt[0].run(a).0) * n;
+                r += self.nhp[1].hp(self.nfilt[1].run(a * 0.6 + b * 0.4).0) * n;
             }
             frame[0] += l;
             frame[1] += r;
             self.t += dt;
         }
         let pending = self.strikes.iter().any(|s| s.0 > self.t);
-        excited || pending || self.modes.iter().any(|m| m.energy() > 1e-10)
+        excited || pending || self.thump.energy() > 1e-10 || self.modes.iter().any(|m| m.energy() > 1e-10)
     }
 }
 
@@ -225,6 +247,7 @@ pub fn impact(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
     let bounces = spec.f("bounces", 0.0, rng)? as usize;
     let bounce_time = spec.f("bounce_time", 0.12, rng)?;
     let restitution = spec.f("restitution", 0.45, rng)?.clamp(0.0, 0.95);
+    let thump = spec.f("thump", 1.0, rng)?.max(0.0);
 
     let ratios = ratios(&shape, n.max(1), rng)?;
     // Where it is struck changes which modes speak: a random position per play.
@@ -242,7 +265,7 @@ pub fn impact(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
         let t60 = (mat.ring * ring_k / (1.0 + f / mat.fdamp)).max(0.004);
         // Amplitude: tilt down the spectrum, strike position, random spread.
         let shape_amp = ((k as f32 + 1.0) * std::f32::consts::PI * pos).sin().abs() * 0.7 + 0.3;
-        let a = (r.powf(-mat.tilt * 0.5)) * shape_amp * (0.4 + rng.f() * 0.6);
+        let a = r.powf(-mat.tilt) * shape_amp * (0.4 + rng.f() * 0.6);
         modes.push(Mode::new(f, t60, a, sr));
         pans.push(rng.bi() * 0.35);
         base.push((f, t60));
@@ -263,7 +286,7 @@ pub fn impact(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
         m.gain *= 0.9 / sum.sqrt();
     }
     // Contact time: 0.1 ms (hammer on steel) .. 6 ms (hand on cloth), longer for soft materials.
-    let soft = (1.0 - hardness) * (mat.tilt / 1.0).min(2.0);
+    let soft = (1.0 - hardness) * mat.soft.min(2.0);
     let width = 0.00012 * (50.0f32).powf(soft.min(1.6));
     let mut strikes = vec![(0.0, 1.0, width)];
     let (mut gap, mut amp, mut at) = (bounce_time, 1.0, 0.0);
@@ -273,8 +296,11 @@ pub fn impact(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
         gap *= restitution.sqrt();
         strikes.push((at, amp, width * (1.0 + rng.f() * 0.5)));
     }
-    let nf = mat.noise.1 * (0.6 + hardness * 0.8) * (1.0 + rng.bi() * 0.15);
-    let q = 0.9;
+    let nf = mat.noise.1 * (0.5 + hardness * 0.9) * (1.0 + rng.bi() * 0.15);
+    // The thump: lower for bigger things, a few cycles long.
+    let tf = mat.thump.1 * (0.3 / size).powf(0.25).clamp(0.6, 1.8) * (1.0 + rng.bi() * 0.15);
+    let tt60 = 0.08 * (size / 0.3).powf(0.3).clamp(0.6, 2.0);
+    let thump_mode = Mode::new(tf, tt60, mat.thump.0 * thump * 0.5, sr);
     Ok(Box::new(Impact {
         modes,
         pans,
@@ -282,8 +308,11 @@ pub fn impact(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
         pitch: 1.0,
         strikes,
         noise: Noise::new(rng.fork()),
-        nfilt: [Svf::new(nf, q, sr), Svf::new(nf * 1.07, q, sr)],
-        nlevel: mat.noise.0 * noise * 0.35,
+        nfilt: [Svf::new(nf, 0.6, sr), Svf::new(nf * 1.07, 0.6, sr)],
+        nhp: [OnePole::new(45.0, sr), OnePole::new(45.0, sr)],
+        thump: thump_mode,
+        thump_base: (tf, tt60),
+        nlevel: mat.noise.0 * noise * 0.6,
         ndecay: mat.noise.2 * (0.6 + soft * 0.4),
         t: 0.0,
         sr,

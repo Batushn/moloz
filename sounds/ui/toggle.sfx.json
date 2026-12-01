@@ -4,8 +4,8 @@
   "vary": {"pitch": 1.0, "gain": 1.0},
   "gain": -3,
   "layers": [
-    {"note": "rocker snaps (~3.5 kHz)", "type": "impact", "material": "plastic", "shape": "bar", "size": {"rand": [0.07, 0.08]}, "hardness": 1.0, "force": 0.7, "ring": 0.5, "noise": 1.5},
-    {"note": "spring", "type": "impact", "material": "metal", "shape": "bar", "size": 0.045, "at": 0.002, "hardness": 1.0, "force": 0.3, "ring": 0.2, "gain": -14},
-    {"note": "settles", "type": "impact", "material": "plastic", "shape": "bar", "size": {"rand": [0.085, 0.1]}, "at": {"rand": [0.018, 0.028]}, "hardness": 0.7, "force": 0.3, "gain": -10}
+    {"note": "rocker snaps (~3.5 kHz)", "type": "impact", "material": "plastic", "shape": "bar", "size": {"rand": [0.04308, 0.04923]}, "hardness": 1.0, "force": 0.7, "ring": 0.5, "noise": 1.5, "thump": 0},
+    {"note": "spring", "type": "impact", "material": "metal", "shape": "bar", "size": 0.045, "at": 0.002, "hardness": 1.0, "force": 0.3, "ring": 0.2, "gain": -14, "thump": 0},
+    {"note": "settles", "type": "impact", "material": "plastic", "shape": "bar", "size": {"rand": [0.05231, 0.06154]}, "at": {"rand": [0.018, 0.028]}, "hardness": 0.7, "force": 0.3, "gain": -10, "thump": 0}
   ]
 }

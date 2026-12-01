@@ -353,6 +353,9 @@ pub struct Engine {
     pipes: [Pipe; 2],
     side: Pipe,
     muffle: [Svf; 2],
+    muffle2: [Svf; 2],
+    cut: f32,
+    turb: f32,
     chamber: Svf,
     chamber_g: f32,
     in_f: [Svf; 2],
@@ -378,7 +381,17 @@ impl Gen for Engine {
         // Engine cycles per second (4-stroke: two revolutions).
         let cyc = rpm / 60.0 / if self.two_stroke { 1.0 } else { 2.0 } * (1.0 + 0.006 * rough * self.jitter);
         let s = (rpm / 3000.0).clamp(0.0, 3.0);
-        let tau = (0.0016 / (0.4 + s)).clamp(0.0004, 0.004) * self.size.sqrt();
+        // The exhaust pressure pulse lasts a good part of the firing interval (the valve
+        // stays open ~1/4 of a cycle): at idle a soft low thud, at speed a buzz. Short
+        // clicks here are what make engines sound like a synthesizer.
+        let ncyl_f = self.events.len().max(1) as f32;
+        let fire = (cyc * ncyl_f).max(1.0);
+        let tau = (0.16 / fire).clamp(0.0006, 0.009) * self.size.sqrt();
+        // The muffler opens up with revs and load.
+        let cut = self.cut * (0.22 + 0.78 * (s / 1.6).min(1.0)) * (0.65 + 0.35 * thr);
+        for (i, f) in self.muffle.iter_mut().chain(self.muffle2.iter_mut()).enumerate() {
+            f.set(cut * if i % 2 == 0 { 1.0 } else { 1.06 }, 0.7, self.sr);
+        }
         let intake_g = self.intake * (0.15 + thr) * (0.2 + s) * 0.08;
         let mech_g = self.mech * (0.3 + s) * 0.25;
         let ncyl = self.events.len();
@@ -389,8 +402,9 @@ impl Gen for Engine {
                     let k = self.next_ev;
                     let misfire = self.rng.chance(0.004 * self.jitter * (1.0 - thr));
                     if !misfire && self.pulses.len() < 32 {
-                        let amp = self.gains[k] * (0.35 + 0.65 * thr) * (1.0 + self.jitter * 0.22 * self.rng.gauss()).max(0.2);
-                        let delay = self.rng.f() * self.jitter * 0.0004;
+                        let amp = self.gains[k] * (0.35 + 0.65 * thr) * (1.0 + self.jitter * 0.35 * self.rng.gauss()).max(0.2);
+                        // Cycle-to-cycle combustion varies: a few % of the firing interval.
+                        let delay = self.rng.f() * self.jitter * 0.05 / fire;
                         self.pulses.push(Pulse { t: -delay, amp, tau: tau * (1.0 + 0.15 * self.rng.bi()) });
                         // A valve tick half a firing interval later.
                         self.ticks.push((-(0.5 / (cyc * ncyl as f32).max(1.0)), 0.5 + 0.5 * self.rng.f()));
@@ -415,20 +429,22 @@ impl Gen for Engine {
                 if p.t >= 0.0 {
                     let u = p.t / p.tau;
                     x += p.amp * u * (1.0 - u).exp();
-                    nz += p.amp * (-p.t / 0.0025).exp();
+                    nz += p.amp * (-p.t / (p.tau * 1.5)).exp();
                 }
                 p.t += dt;
             }
             self.pulses.retain(|p| p.t < p.tau * 12.0);
-            let w0 = self.noise[0].white();
-            let w1 = self.noise[1].white();
-            let src = x + nz * w0 * 0.35;
+            let w0 = self.noise[0].pink();
+            let w1 = self.noise[1].pink();
+            // Gas rushing out: turbulence that swells with every pulse (the burble).
+            self.turb += (x.abs() - self.turb) * 0.004;
+            let src = x + nz * w0 * 0.25 + self.turb * w1 * 0.5;
             let a = self.pipes[0].run(src);
             let b = self.pipes[1].run(a * 0.7 + src * 0.3);
             let c = self.side.run(src);
             let ex = b + c * 0.35;
-            let m0 = self.muffle[0].run(ex).0;
-            let m1 = self.muffle[1].run(ex + w1 * nz * 0.05).0;
+            let m0 = self.muffle2[0].run(self.muffle[0].run(ex).0).0;
+            let m1 = self.muffle2[1].run(self.muffle[1].run(ex + w0 * nz * 0.05).0).0;
             let ch = self.chamber.bp(ex) * self.chamber_g;
             // Intake: noise breathing with the pulses.
             self.in_env += (x - self.in_env) * 0.01;
@@ -500,7 +516,10 @@ pub fn engine(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
         ticks: Vec::new(),
         pipes: [Pipe::new(exhaust * 0.35, 0.55, damp, sr), Pipe::new(exhaust, 0.7 - muffler * 0.25, damp, sr)],
         side: Pipe::new(exhaust * 0.61, 0.5, damp * 0.7, sr),
-        muffle: [Svf::new(cut, 0.8, sr), Svf::new(cut * 1.06, 0.8, sr)],
+        muffle: [Svf::new(cut, 0.7, sr), Svf::new(cut * 1.06, 0.7, sr)],
+        muffle2: [Svf::new(cut, 0.7, sr), Svf::new(cut * 1.06, 0.7, sr)],
+        cut,
+        turb: 0.0,
         chamber: Svf::new(cut * 0.45 * (1.0 + 0.1 * rng.bi()), 2.5, sr),
         chamber_g: 0.2 + 0.3 * muffler,
         in_f: [Svf::new(1400.0 * (1.0 + 0.2 * rng.bi()), 1.5, sr), Svf::new(1900.0, 1.5, sr)],

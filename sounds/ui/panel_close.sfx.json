@@ -4,8 +4,7 @@
   "vary": {"pitch": 0.6, "gain": 1.0},
   "gain": -6,
   "layers": [
-    {"note": "sheet sliding back in", "type": "friction", "kind": "scrape", "material": "cardboard", "size": 0.3, "roughness": 0.4, "speed": [[0, 0], [0.02, 0.7], [0.13, 0]], "pressure": 0.4, "dur": 0.14,
-     "filter": [["hp", 400], ["lp", 5000]], "gain": 4},
-    {"note": "tucked away", "type": "impact", "material": "cardboard", "shape": "plate", "size": 0.3, "at": 0.12, "hardness": 0.3, "force": 0.4, "noise": 2.5, "filter": ["lp", 3000], "gain": -9}
+    {"note": "sheet sliding back in", "type": "friction", "kind": "scrape", "material": "cardboard", "size": 0.19286, "roughness": 0.4, "speed": [[0, 0], [0.02, 0.7], [0.13, 0]], "pressure": 0.4, "dur": 0.14, "filter": [["hp", 400], ["lp", 5000]], "gain": 4},
+    {"note": "tucked away", "type": "impact", "material": "cardboard", "shape": "plate", "size": 0.19286, "at": 0.12, "hardness": 0.3, "force": 0.4, "noise": 2.5, "filter": ["lp", 3000], "gain": -9, "thump": 0}
   ]
 }

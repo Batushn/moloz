@@ -120,7 +120,7 @@ impl Scatter {
                 }
                 let t60 = (mat.ring * self.ring / (1.0 + f / mat.fdamp)).clamp(0.003, 3.0);
                 // Soft contacts barely reach the higher modes.
-                let g = r.powf(-mat.tilt * 0.5 - (1.0 - self.hardness) * 0.8) * (0.4 + rng.f() * 0.6);
+                let g = r.powf(-mat.tilt * 0.8 - (1.0 - self.hardness) * 0.8) * (0.4 + rng.f() * 0.6);
                 gains[k] = g;
                 sum += g;
                 p.modes[k] = Mode::new(f, t60, 1.0, sr);
@@ -276,7 +276,7 @@ pub fn scatter(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
                 continue;
             }
             let t60 = (sm.ring / (1.0 + f / sm.fdamp)).max(0.01);
-            let g = r.powf(-sm.tilt * 0.5) * (0.5 + rng.f() * 0.5);
+            let g = r.powf(-sm.tilt * 0.8) * (0.5 + rng.f() * 0.5);
             sum += g;
             surface.push((Mode::new(f, t60, 1.0, b.sr), g));
         }
@@ -479,7 +479,7 @@ fn object_modes(spec: &Spec, b: &mut Build, default_mat: &str, ring_default: f32
             continue;
         }
         let t60 = (mat.ring * ring / (1.0 + f / mat.fdamp)).max(0.004);
-        let g = r.powf(-mat.tilt * 0.5) * (0.4 + rng.f() * 0.6);
+        let g = r.powf(-mat.tilt * 0.8) * (0.4 + rng.f() * 0.6);
         sum += g;
         modes.push(Mode::new(f, t60, g, sr));
         pans.push(rng.bi() * 0.35);

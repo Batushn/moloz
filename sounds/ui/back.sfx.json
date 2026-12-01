@@ -4,7 +4,7 @@
   "vary": {"pitch": 0.3, "gain": 1.0},
   "gain": -4,
   "layers": [
-    {"note": "first tap", "type": "impact", "material": "wood", "shape": "bar", "size": 0.11, "hardness": 0.6, "force": 0.6, "ring": 0.8},
-    {"note": "second, lower", "type": "impact", "material": "wood", "shape": "bar", "size": 0.14, "at": {"rand": [0.06, 0.075]}, "hardness": 0.5, "force": 0.55, "ring": 0.8}
+    {"note": "first tap", "type": "impact", "material": "wood", "shape": "bar", "size": 0.05824, "hardness": 0.6, "force": 0.6, "ring": 0.8, "thump": 0},
+    {"note": "second, lower", "type": "impact", "material": "wood", "shape": "bar", "size": 0.07412, "at": {"rand": [0.06, 0.075]}, "hardness": 0.5, "force": 0.55, "ring": 0.8, "thump": 0}
   ]
 }

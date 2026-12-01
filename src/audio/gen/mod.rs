@@ -31,6 +31,7 @@ pub const GENERATORS: &[(&str, Builder, &str)] = &[
     ("impact", modal::impact, modal::IMPACT_DOC),
     ("group", group, "A nested stack of layers with its own timing: {\"layers\": [...]}. Its at/gain/filter/pitch apply to all of them."),
     ("pick", pick, "Plays one of several layers, chosen per play: {\"options\": [layer, ...], \"weights\": [1, 2, ...]} (weights optional)."),
+    ("first", first, "The first of several layers that can be built: {\"options\": [layer, ...]}. Use it to prefer recordings from the library and fall back to a generated version when they are not installed: [{\"type\": \"group\", \"layers\": [a sample + sweeteners]}, {\"type\": \"group\", \"layers\": [all generated]}]."),
     ("sample", sample::sample, sample::SAMPLE_DOC),
     ("grain", sample::grain, sample::GRAIN_DOC),
     ("scatter", contact::scatter, contact::SCATTER_DOC),
@@ -89,6 +90,20 @@ fn group(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
     let Some(Value::Array(list)) = spec.get("layers") else { bail!("{}: group wants \"layers\": [...]", spec.what) };
     let layers = sub_layers(list, b, &spec.what)?;
     Ok(Box::new(Group { layers, t: 0.0 }))
+}
+
+fn first(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
+    let Some(Value::Array(opts)) = spec.get("options") else { bail!("{}: first wants \"options\": [layer, ...]", spec.what) };
+    let mut errors = Vec::new();
+    for (i, o) in opts.iter().enumerate() {
+        match sub_layers(std::slice::from_ref(o), b, &format!("{} option {}", spec.what, i + 1)) {
+            Ok(layers) => return Ok(Box::new(Group { layers, t: 0.0 })),
+            // Only missing recordings fall through; a mistake in an option is an error.
+            Err(e) if format!("{e:#}").contains("no sound file matches") => errors.push(format!("{e:#}")),
+            Err(e) => return Err(e),
+        }
+    }
+    bail!("{}: no option could be built: {}", spec.what, errors.join(" | "))
 }
 
 fn pick(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {

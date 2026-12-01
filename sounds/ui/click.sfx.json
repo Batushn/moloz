@@ -4,8 +4,8 @@
   "vary": {"pitch": 1.0, "gain": 1.0},
   "gain": -6,
   "layers": [
-    {"note": "key cap bottoms out (~3 kHz)", "type": "impact", "material": "plastic", "shape": "shell", "size": {"rand": [0.08, 0.095]}, "hardness": 0.85, "force": 0.7, "ring": 0.6, "noise": 1.2},
-    {"note": "contact snap inside (~6 kHz)", "type": "impact", "material": "metal", "shape": "bar", "size": {"rand": [0.04, 0.048]}, "at": 0.003, "hardness": 1.0, "force": 0.4, "ring": 0.12, "gain": -12},
-    {"note": "the body of the device (~1.2 kHz)", "type": "impact", "material": "plastic", "shape": "plate", "size": {"rand": [0.2, 0.24]}, "hardness": 0.5, "force": 0.4, "ring": 0.5, "gain": -10}
+    {"note": "key cap bottoms out (~3 kHz)", "type": "impact", "material": "plastic", "shape": "shell", "size": {"rand": [0.04923, 0.05846]}, "hardness": 0.85, "force": 0.7, "ring": 0.6, "noise": 1.2, "thump": 0},
+    {"note": "contact snap inside (~6 kHz)", "type": "impact", "material": "metal", "shape": "bar", "size": {"rand": [0.04, 0.048]}, "at": 0.003, "hardness": 1.0, "force": 0.4, "ring": 0.12, "gain": -12, "thump": 0},
+    {"note": "the body of the device (~1.2 kHz)", "type": "impact", "material": "plastic", "shape": "plate", "size": {"rand": [0.12308, 0.14769]}, "hardness": 0.5, "force": 0.4, "ring": 0.5, "gain": -10, "thump": 0}
   ]
 }

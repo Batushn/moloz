@@ -4,6 +4,8 @@
 //! ```text
 //! sfx render PATCH [--variants N] [--seconds S] [--param NAME=V | NAME=A..B] [--acoustics NAME] [--out DIR]
 //! sfx play PATCH [same options]         through the speakers (for people)
+//! sfx compare PATCH REFERENCE           spectral shape, brightness, decay against a reference
+//!                                       (a recording: a patch file, or a sound file path)
 //! sfx gens                              every layer type, effect and field
 //! sfx list                              the built-in sounds (moloz:...)
 //! sfx check                             parses and renders every built-in, prints warnings
@@ -63,7 +65,9 @@ fn parse(args: &[String]) -> Result<(Vec<String>, Opts)> {
 fn render(name: &str, o: &Opts) -> Result<(Vec<[f32; 2]>, Vec<(usize, usize)>, f32)> {
     let mut a = Audio::offline(48000.0, true);
     a.set_acoustics(Acoustics::named(&o.acoustics).ok_or_else(|| anyhow!("acoustics: {}", Acoustics::NAMES))?);
-    let id = a.load(name)?;
+    // A sound file (or pattern) is played as a recording.
+    let is_file = [".wav", ".ogg", ".flac", ".mp3"].iter().any(|e| name.to_lowercase().ends_with(e));
+    let id = if is_file { a.load_str(name, &format!(r#"{{"layers": [{{"type": "sample", "file": {}}}]}}"#, serde_json::to_string(name)?))? } else { a.load(name)? };
     let looping = a.patch(id).map(|p| p.looping || p.params.iter().count() > 0 && p.length.is_none()).unwrap_or(false);
     let step = 0.01;
     let mut spans = Vec::new();
@@ -132,6 +136,83 @@ fn stem(name: &str) -> String {
         return Path::new(base).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     }
     Path::new(base).to_string_lossy().replace(['/', '\\'], "_")
+}
+
+/// Average measurements of N plays of a sound (dry, no reverb).
+struct Profile {
+    bands: [f32; 10],
+    centroid: f32,
+    flatness: f32,
+    t60: f32,
+    active: f32,
+    attack: f32,
+}
+
+fn profile(name: &str, o: &Opts) -> Result<Profile> {
+    let mut o2 = Opts { variants: o.variants.max(3), seconds: o.seconds, params: o.params.clone(), acoustics: "dead".into(), out: o.out.clone(), gap: 0.3, quiet_cost: true };
+    o2.gap = 0.3;
+    let (rec, spans, sr) = render(name, &o2)?;
+    let reps: Vec<analysis::Report> = spans.iter().map(|(a, b)| analysis::analyse(&rec[*a..*b], sr)).collect();
+    let n = reps.len().max(1) as f32;
+    let mut bands = [0.0f32; 10];
+    for r in &reps {
+        // Each play's bands relative to its loudest band: compares shape, not level.
+        let top = r.bands.iter().cloned().fold(-200.0, f32::max);
+        for i in 0..10 {
+            bands[i] += (r.bands[i] - top).max(-70.0) / n;
+        }
+    }
+    let avg = |f: &dyn Fn(&analysis::Report) -> f32| reps.iter().map(f).sum::<f32>() / n;
+    Ok(Profile { bands, centroid: avg(&|r| r.centroid), flatness: avg(&|r| r.flatness), t60: avg(&|r| r.t60), active: avg(&|r| r.active), attack: avg(&|r| r.attack_ms) })
+}
+
+/// Compares a sound with a reference (usually a recording) and prints where they differ.
+fn cmd_compare(a: &str, reference: &str, o: &Opts) -> Result<f32> {
+    let (p, r) = (profile(a, o)?, profile(reference, o)?);
+    let labels = ["31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
+    println!("{a}  vs reference  {reference}");
+    println!("  band (Hz)      {}", labels.iter().map(|l| format!("{l:>5}")).collect::<String>());
+    println!("  sound (dB)     {}", p.bands.iter().map(|v| format!("{v:>5.0}")).collect::<String>());
+    println!("  reference (dB) {}", r.bands.iter().map(|v| format!("{v:>5.0}")).collect::<String>());
+    let diff: Vec<f32> = p.bands.iter().zip(&r.bands).map(|(x, y)| x - y).collect();
+    println!("  difference     {}", diff.iter().map(|v| format!("{v:>+5.0}")).collect::<String>());
+    // Bands where both are near silence do not count.
+    let (mut err, mut cnt) = (0.0f32, 0.0f32);
+    for i in 0..10 {
+        if p.bands[i] > -55.0 || r.bands[i] > -55.0 {
+            err += diff[i].abs();
+            cnt += 1.0;
+        }
+    }
+    let err = err / cnt.max(1.0);
+    println!("  centroid {:.0} vs {:.0} Hz (×{:.2}), flatness {:.2} vs {:.2}, T60 {:.2} vs {:.2} s, length {:.2} vs {:.2} s, attack {:.0} vs {:.0} ms", p.centroid, r.centroid, p.centroid / r.centroid.max(1.0), p.flatness, r.flatness, p.t60, r.t60, p.active, r.active, p.attack, r.attack);
+    let verdict = if err < 4.0 { "close" } else if err < 8.0 { "near: fix the biggest band differences" } else { "far: different spectral shape" };
+    println!("  spectral shape error {err:.1} dB ({verdict})");
+    let mut hints = Vec::new();
+    let lo = diff[..4].iter().sum::<f32>() / 4.0;
+    let hi = diff[6..9].iter().sum::<f32>() / 3.0;
+    if hi - lo > 8.0 {
+        hints.push("too bright: steeper high roll-off (lower sizes' modes, more tilt, lower noise cut-off, filter lp)");
+    }
+    if lo - hi > 8.0 {
+        hints.push("too dull: more highs (harder contact, brighter noise)");
+    }
+    if lo < -8.0 {
+        hints.push("missing weight: add a low thump / bigger body");
+    }
+    if p.t60 > r.t60 * 1.8 && r.t60 > 0.0 {
+        hints.push("rings too long: less ring, more damp");
+    }
+    if p.t60 * 1.8 < r.t60 {
+        hints.push("dies too fast: more ring or a tail");
+    }
+    if p.flatness + 0.15 < r.flatness {
+        hints.push("too tonal: more noise, rougher contact, more/denser modes");
+    }
+    for h in hints {
+        println!("  hint: {h}");
+    }
+    Ok(err)
 }
 
 fn cmd_render(name: &str, o: &Opts, quiet: bool) -> Result<usize> {
@@ -269,6 +350,10 @@ fn main() -> Result<()> {
                 println!("{:60} {:5.2} s  peak {:5.1} dB  centroid {:5.0} Hz  {}ch  [{}]", e.path, e.seconds, e.peak, e.centroid, e.channels, root.display());
             }
             println!("{} matches (use the path as \"file\"; * picks variants: footstep_concrete_*.ogg)", hits.len());
+        }
+        Some("compare") => {
+            let (a, r) = (rest.get(1).ok_or_else(|| anyhow!("sfx compare SOUND REFERENCE"))?, rest.get(2).ok_or_else(|| anyhow!("sfx compare SOUND REFERENCE"))?);
+            cmd_compare(a, r, &o)?;
         }
         Some("gens") => {
             println!("PATCH fields: {}\n", audio::patch::PATCH_FIELDS);

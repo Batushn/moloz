@@ -4,7 +4,6 @@
   "vary": {"pitch": 1.5, "gain": 1.5},
   "layers": [
     {"type": "sample", "file": "kenney/impact-sounds/Audio/impactGlass_light_*.ogg", "gain": {"param": "power", "map": [[0, -18], [1, -6]]}, "filter": ["hp", 600]},
-    {"type": "impact", "material": "glass", "shape": "shell", "size": {"rand": [0.12, 0.25], "log": true}, "hardness": 0.85,
-     "force": "$power", "bounces": 2, "bounce_time": {"rand": [0.09, 0.16]}, "restitution": 0.4, "gain": -4}
+    {"type": "impact", "material": "glass", "shape": "shell", "size": {"rand": [0.04, 0.08333], "log": true}, "hardness": 0.85, "force": "$power", "bounces": 2, "bounce_time": {"rand": [0.09, 0.16]}, "restitution": 0.4, "gain": -4}
   ]
 }

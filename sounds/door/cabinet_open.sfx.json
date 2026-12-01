@@ -4,11 +4,12 @@
   "gain": 9,
   "spatial": {"near": 1.2, "far": 25},
   "layers": [
-    {"note": "magnetic or ball catch lets go", "type": "impact", "material": "plastic", "shape": "bar", "size": {"rand": [0.03, 0.05]}, "hardness": 0.9, "force": 0.5, "gain": -8},
-    {"note": "door pulls off the frame", "type": "impact", "material": "wood", "shape": "plate", "size": {"rand": [0.4, 0.6]}, "at": 0.03, "hardness": 0.4, "force": 0.4, "gain": -8},
-    {"note": "small hinge creak", "type": "friction", "kind": "creak", "material": "wood", "size": {"rand": [0.15, 0.25]}, "at": 0.08, "speed": [[0, 0], [0.1, 0.5], [0.35, 0.3], [0.45, 0]], "pressure": 0.5, "rate": [40, 260], "jitter": 0.9, "dur": 0.45,
-     "filter": ["hp", 250], "gain": -18, "chance": 0.6},
-    {"note": "swings against something", "type": "impact", "material": "wood", "shape": "plate", "size": {"rand": [0.4, 0.6]}, "at": {"rand": [0.4, 0.55]}, "hardness": 0.5, "force": 0.3, "gain": -12, "chance": 0.5}
+    {"note": "magnetic or ball catch lets go", "type": "impact", "material": "plastic", "shape": "bar", "size": {"rand": [0.01846, 0.03077]}, "hardness": 0.9, "force": 0.5, "gain": -8},
+    {"note": "door pulls off the frame", "type": "impact", "material": "wood", "shape": "plate", "size": {"rand": [0.21176, 0.31765]}, "at": 0.03, "hardness": 0.4, "force": 0.4, "gain": -8},
+    {"note": "small hinge creak", "type": "friction", "kind": "creak", "material": "wood", "size": {"rand": [0.07941, 0.13235]}, "at": 0.08, "speed": [[0, 0], [0.1, 0.5], [0.35, 0.3], [0.45, 0]], "pressure": 0.5, "rate": [40, 260], "jitter": 0.9, "dur": 0.45, "filter": ["hp", 250], "gain": -18, "chance": 0.6},
+    {"note": "swings against something", "type": "impact", "material": "wood", "shape": "plate", "size": {"rand": [0.21176, 0.31765]}, "at": {"rand": [0.4, 0.55]}, "hardness": 0.5, "force": 0.3, "gain": -12, "chance": 0.5}
   ],
-  "fx": [{"type": "room", "size": 3, "wet": 0.2, "damp": 0.5}]
+  "fx": [
+    {"type": "room", "size": 3, "wet": 0.2, "damp": 0.5}
+  ]
 }

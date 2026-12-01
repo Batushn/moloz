@@ -37,9 +37,18 @@ three every time.
    cargo run --release --example sfx -- render path/x.sfx.json --param speed=0..1 --seconds 6
    ```
    Open `shots/sfx/x.png`. Read every WARNING and fix it (or say why it is right).
-   Check against the targets below. For a thing that exists in the library, render a real
-   recording of it the same way and compare spectrograms and numbers (centroid, T60,
-   octave bands, attack).
+   Check against the targets below.
+   **Then match it against a real recording** whenever the library has one of the same
+   kind of thing (`sfx search`):
+   ```sh
+   cargo run --release --example sfx -- compare path/x.sfx.json "kenney/impact-sounds/Audio/impactWood_medium_*.ogg"
+   ```
+   It prints both octave-band shapes, the difference per band, centroid, flatness, T60
+   and a spectral shape error with hints. Aim under ~6 dB. This is the step that catches
+   "synth" sounds: the usual faults are **too bright** (real knocks and steps fall 15–25 dB
+   per octave above ~1 kHz; centroids of a few hundred Hz), **no weight** (real impacts
+   carry a thump at 50–150 Hz), **rings too long** (things resting on something stop within
+   tenths of a second) and **too regular** (engines: perfectly periodic sharp pulses).
 5. **Hook it up** (`docs/audio.md`): `play_at` at the right point, params from gameplay
    (speed, force, rpm), loops started once and `set` each frame, `stop` with a fade.
    Verify in the game headless: `--shot x.png --frames N --audio x.wav` and look at
@@ -111,6 +120,10 @@ three every time.
   (alarm, power, crowd, indoor), spot sounds placed at random around the listener (drips,
   distant clanks, creaks; rate per minute, distance range), and the acoustics name. Then
   `set_ambience` per area and `ambience_param` from gameplay.
+- **Prefer recordings, fall back to generation**: `{"type": "first", "options": [{"type":
+  "group", "layers": [a sample + generated layers a little lower]}, {"type": "group",
+  "layers": [all generated]}]}` — the built-in footsteps and impacts work this way, so they
+  use the library when it is installed and still work without it.
 - **Recordings**: `sample` (a file or `*` variants) when a real recording exists — then
   add synthesized layers for variation (random pitch/start, a modal body, a noise
   sweetener). `grain` makes endless beds from short recordings.
