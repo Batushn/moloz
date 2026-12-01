@@ -169,7 +169,8 @@ impl Gen for Granular {
         for (i, f) in out.iter_mut().enumerate() {
             self.next -= dt;
             while self.next <= 0.0 && density > 0.0 {
-                self.next += self.rng.exp_interval(density);
+                // Jittered regular spacing (not Poisson): never leaves holes in the texture.
+                self.next += (0.5 + self.rng.f()) / density;
                 if self.grains.len() >= 96 {
                     continue;
                 }
