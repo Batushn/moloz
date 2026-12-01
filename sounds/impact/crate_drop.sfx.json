@@ -1,0 +1,14 @@
+{
+  "about": "A wooden crate dropped: the box booms, bounces once or twice, its contents rattle. Param power 0..1.",
+  "params": {"power": 0.9},
+  "vary": {"pitch": 1.0, "gain": 1.5},
+  "spatial": {"near": 1.5, "far": 50},
+  "layers": [
+    {"note": "hollow box of planks", "type": "impact", "material": "wood", "shape": "plate", "size": {"rand": [0.5, 0.9]}, "force": "$power", "hardness": {"rand": [0.45, 0.7]}, "ring": 1.4, "noise": 1.3,
+     "bounces": {"rand": [1, 2]}, "bounce_time": {"rand": [0.08, 0.13]}, "restitution": 0.35},
+    {"note": "corner hits first", "type": "impact", "material": "wood", "shape": "bar", "size": {"rand": [0.3, 0.5]}, "at": {"rand": [-0.0, 0.025]}, "force": {"param": "power", "map": [[0, 0.1], [1, 0.6]]}, "hardness": 0.8, "gain": -6},
+    {"note": "floor", "type": "impact", "material": "concrete", "size": {"rand": [1.5, 2.5]}, "force": {"param": "power", "map": [[0, 0.05], [1, 0.7]]}, "hardness": 0.4, "gain": -8},
+    {"note": "contents", "type": "scatter", "material": ["metal", "wood", "glass"], "size": 0.03, "count": {"rand": [5, 12]}, "spread": 0.3, "at": 0.01, "force": {"param": "power", "map": [[0, 0], [1, 0.5]]}, "ring": 0.6, "gain": -12}
+  ],
+  "fx": [{"type": "room", "size": 4, "wet": 0.2, "damp": 0.45}]
+}

@@ -1,0 +1,14 @@
+{
+  "about": "Footstep in cold snow: the squeaky crunch of crystals compacting. Params: weight 0..1, bare 0/1.",
+  "params": {"weight": 0.5, "bare": 0},
+  "vary": {"pitch": 1.0, "gain": 1.5},
+  "gain": -11,
+  "spatial": {"near": 1.0, "far": 20},
+  "layers": [
+    {"note": "crystals breaking in a quick run (the crunch rises as the weight comes on)", "type": "scatter", "material": "ice", "size": {"rand": [0.08, 0.14]}, "size_spread": 3, "count": {"rand": [35, 55]}, "spread": {"rand": [0.12, 0.18]},
+     "shape": "swell", "hardness": 0.7, "ring": 0.15, "dynamics": 0.7, "noise": 1.6, "force": {"param": "weight", "map": [[0, 0.3], [1, 1]]}, "filter": [["hp", 400], ["lp", 9000]]},
+    {"note": "the compaction squeak (cold snow)", "type": "friction", "kind": "squeak", "material": "ice", "size": 0.12, "at": 0.04, "speed": [[0, 0], [0.04, 0.5], [0.1, 0.2], [0.14, 0]], "pressure": 0.6, "rate": [250, 600], "jitter": 0.6,
+     "dur": 0.14, "chance": 0.7, "gain": -18},
+    {"note": "packed snow under it", "type": "impact", "material": "dirt", "size": {"rand": [0.7, 1.1]}, "hardness": 0.2, "force": {"param": "weight", "map": [[0, 0.15], [1, 0.7]]}, "gain": -11}
+  ]
+}

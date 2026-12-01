@@ -246,6 +246,16 @@ pub fn impact(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
         modes.push(Mode::new(f, t60, a, sr));
         pans.push(rng.bi() * 0.35);
         base.push((f, t60));
+        // Real ringing objects are never perfectly symmetric: modes split into close
+        // pairs that beat slowly (shells already have them).
+        if mat.ring * ring_k > 0.5 && shape != "shell" && rng.chance(0.6) {
+            let f2 = f * (1.0 + 0.0008 + rng.f() * 0.004);
+            if f2 < sr * 0.45 {
+                modes.push(Mode::new(f2, t60, a * (0.4 + rng.f() * 0.5), sr));
+                pans.push(rng.bi() * 0.35);
+                base.push((f2, t60));
+            }
+        }
     }
     // Normalise so that a full-force hit peaks near 0 dBFS-ish across sizes.
     let sum: f32 = modes.iter().map(|m| m.gain).sum::<f32>().max(1e-3);

@@ -1,0 +1,16 @@
+{
+  "about": "Footstep in shallow water or a puddle: splash, bubbles, drips falling back. Params: weight 0..1, bare 0/1.",
+  "params": {"weight": 0.5, "bare": 0},
+  "vary": {"pitch": 1.0, "gain": 1.5},
+  "gain": -10,
+  "spatial": {"near": 1.0, "far": 30},
+  "layers": [
+    {"note": "the slap of the foot on the surface", "type": "impact", "material": "flesh", "shape": "plate", "size": 0.1, "hardness": 0.8, "noise": 2.5, "force": {"param": "weight", "map": [[0, 0.2], [1, 0.9]]}, "filter": ["hp", 300], "gain": -6},
+    {"note": "air trapped and torn into bubbles", "type": "scatter", "material": "water", "size": {"rand": [0.005, 0.009]}, "size_spread": 3, "count": {"rand": [25, 40]}, "spread": {"rand": [0.15, 0.25]}, "dynamics": 0.6,
+     "force": {"param": "weight", "map": [[0, 0.3], [1, 1]]}, "pool": 32, "noise": 1.4},
+    {"note": "one big gulping bubble", "type": "scatter", "material": "water", "size": {"rand": [0.025, 0.04]}, "count": 1, "spread": 0.01, "at": {"rand": [0.02, 0.05]}, "force": {"param": "weight", "map": [[0, 0.2], [1, 0.8]]}, "chance": 0.7, "gain": -4},
+    {"note": "spray falling back", "type": "scatter", "material": "water", "size": {"rand": [0.003, 0.005]}, "count": {"rand": [15, 30]}, "spread": {"rand": [0.3, 0.5]}, "shape": "even", "at": 0.12, "dynamics": 0.8,
+     "force": {"param": "weight", "map": [[0, 0.1], [1, 0.5]]}, "gain": -10},
+    {"note": "the floor under the water", "type": "impact", "material": "concrete", "size": {"rand": [1.2, 2.0]}, "hardness": 0.3, "force": {"param": "weight", "map": [[0, 0.1], [1, 0.6]]}, "gain": -14}
+  ]
+}

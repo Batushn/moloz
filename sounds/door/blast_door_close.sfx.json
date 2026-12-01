@@ -1,0 +1,21 @@
+{
+  "about": "A huge blast door closing: gears and chain pull it, tons of steel grind along the track, then a booming slam and dust. About 4.5 s.",
+  "vary": {"pitch": 0.3, "gain": 0.5},
+  "spatial": {"near": 4, "far": 200, "rolloff": 0.8},
+  "gain": -7,
+  "layers": [
+    {"note": "mechanism engages", "type": "impact", "material": "metal", "shape": "block", "size": {"rand": [0.8, 1.2]}, "hardness": 0.9, "force": 0.8, "ring": 0.6, "gain": -6},
+    {"note": "gear teeth / chain links ticking through", "type": "impact", "material": "metal", "shape": "bar", "size": {"rand": [0.15, 0.25]}, "at": 0.3, "hardness": 0.9, "force": 0.5, "ring": 0.3,
+     "repeat": {"count": 16, "every": 0.19, "jitter": 0.015, "gain": 0.2}, "gain": -16},
+    {"note": "tons of steel grinding along the track", "type": "friction", "kind": "scrape", "material": "metal", "shape": "plate", "size": 3.5, "roughness": 0.9, "at": 0.25,
+     "speed": [[0, 0], [0.6, 0.5], [2.4, 0.6], [3.2, 0.4], [3.35, 0]], "pressure": 1.0, "ring": 0.15, "dur": 3.4, "filter": [["hp", 40], ["lp", 2500]], "gain": -24},
+    {"note": "the rollers groan under the load", "type": "friction", "kind": "creak", "material": "metal", "shape": "tube", "size": {"rand": [1.0, 1.6]}, "at": 0.4,
+     "speed": [[0, 0], [0.8, 0.4], [2.0, 0.55], [3.0, 0.2], [3.1, 0]], "pressure": 1.0, "rate": [6, 70], "jitter": 0.7, "ring": 0.3, "dur": 3.1, "filter": [["hp", 60], ["lp", 3000]], "gain": -22},
+    {"note": "THE SLAM: the leaf hits the frame", "type": "impact", "material": "metal", "shape": "plate", "size": {"rand": [4.5, 6.0]}, "at": 3.6, "hardness": 0.8, "force": 1.0, "ring": 0.9, "noise": 1.6, "gain": 2},
+    {"note": "the concrete it is set in", "type": "impact", "material": "concrete", "shape": "plate", "size": {"rand": [5.0, 7.0]}, "at": 3.6, "hardness": 0.6, "force": 1.0, "gain": -2},
+    {"note": "locking bars shoot in", "type": "impact", "material": "metal", "shape": "bar", "size": {"rand": [0.3, 0.5]}, "at": 3.85, "hardness": 1.0, "force": 0.8, "ring": 0.5,
+     "repeat": {"count": 3, "every": 0.09, "jitter": 0.02, "gain": -1}, "gain": -6},
+    {"note": "dust and grit shaken loose", "type": "scatter", "material": ["concrete", "stone"], "size": {"rand": [0.06, 0.1]}, "count": {"rand": [25, 40]}, "spread": 1.2, "at": 3.65, "dynamics": 0.8, "force": 0.5, "gain": -18}
+  ],
+  "fx": [{"type": "room", "size": 14, "wet": 0.35, "damp": 0.3}, {"type": "comp", "threshold": -14, "ratio": 3, "attack": 0.008, "release": 0.25}]
+}

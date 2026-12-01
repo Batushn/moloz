@@ -1,0 +1,11 @@
+{
+  "about": "UI error / not allowed: a dull double knock on a hollow plastic box, with a short rattle — firm but not harsh.",
+  "bus": "ui",
+  "vary": {"pitch": 0.3, "gain": 1.0},
+  "gain": -9,
+  "layers": [
+    {"type": "impact", "material": "plastic", "shape": "shell", "size": 0.2, "hardness": 0.45, "force": 0.8, "ring": 0.8, "noise": 1.2},
+    {"type": "impact", "material": "plastic", "shape": "shell", "size": 0.21, "at": {"rand": [0.09, 0.1]}, "hardness": 0.45, "force": 0.8, "ring": 0.8, "noise": 1.2},
+    {"note": "something loose inside buzzes once", "type": "scatter", "material": "plastic", "size": 0.06, "count": 4, "spread": 0.05, "at": 0.095, "force": 0.4, "gain": -12}
+  ]
+}

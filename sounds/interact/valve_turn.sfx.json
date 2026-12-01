@@ -1,0 +1,15 @@
+{
+  "about": "Turning a stiff valve wheel (loop): rusty stem squeal and groan, the wheel's spokes clink. Param speed 0..1 (0 = held still).",
+  "loop": true,
+  "params": {"speed": 0.5},
+  "spatial": {"near": 1.5, "far": 40},
+  "layers": [
+    {"note": "stem turning in its packing: stick-slip groan", "type": "friction", "kind": "creak", "material": "metal", "shape": "tube", "size": {"rand": [0.25, 0.4]},
+     "speed": {"param": "speed", "map": [[0, 0], [0.05, 0], [1, 0.8]]}, "pressure": 0.8, "rate": [10, 160], "jitter": 0.7, "ring": 0.4, "filter": [["hp", 120], ["lp", 6000]], "gain": -12},
+    {"note": "dry squeal at higher speed", "type": "friction", "kind": "squeak", "material": "metal", "size": 0.1, "speed": {"param": "speed", "map": [[0, 0], [0.3, 0], [1, 0.6]]}, "pressure": 0.5, "rate": [400, 900], "jitter": 0.4, "gain": -24},
+    {"note": "the grit in the threads", "type": "friction", "kind": "scrape", "material": "metal", "shape": "tube", "size": 0.3, "roughness": 0.8, "speed": {"param": "speed", "map": [[0, 0], [1, 0.5]]}, "pressure": 0.5, "ring": 0.2, "gain": -22},
+    {"note": "hand shifting grip, spokes clink", "type": "scatter", "material": "metal", "size": {"rand": [0.25, 0.35]}, "shape_of": "bar", "rate": {"param": "speed", "map": [[0, 0], [0.1, 0.4], [1, 2.5]]}, "dynamics": 0.6, "hardness": 0.6,
+     "ring": 0.5, "force": 0.4, "gain": -16}
+  ],
+  "fx": [{"type": "room", "size": 5, "wet": 0.3, "damp": 0.35}]
+}

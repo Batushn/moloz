@@ -1,0 +1,15 @@
+{
+  "about": "A hanging chain shaken or dropped: links knock and slither against each other. Param power 0..1.",
+  "params": {"power": 0.7},
+  "vary": {"pitch": 1.0, "gain": 1.5},
+  "gain": -9,
+  "spatial": {"near": 1.5, "far": 40},
+  "layers": [
+    {"note": "links knocking: little steel loops", "type": "scatter", "material": "metal", "size": {"rand": [0.18, 0.28]}, "size_spread": 2, "shape_of": "tube", "count": {"rand": [30, 50]}, "spread": {"rand": [0.5, 0.8]}, "shape": "decay",
+     "dynamics": 0.6, "hardness": 0.9, "ring": 0.35, "modes": 4, "pool": 32, "force": "$power"},
+    {"note": "links slithering", "type": "friction", "kind": "scrape", "material": "metal", "shape": "bar", "size": 0.2, "roughness": 1.0, "speed": [[0, 0], [0.05, 0.8], [0.6, 0]], "pressure": "$power", "ring": 0.2, "dur": 0.6, "gain": -18},
+    {"note": "a second shiver as it settles", "type": "scatter", "material": "metal", "size": {"rand": [0.18, 0.28]}, "shape_of": "tube", "count": {"rand": [8, 16]}, "spread": 0.3, "at": {"rand": [0.55, 0.75]}, "dynamics": 0.7, "ring": 0.35,
+     "force": {"param": "power", "map": [[0, 0], [1, 0.5]]}, "gain": -6}
+  ],
+  "fx": [{"type": "room", "size": 4, "wet": 0.25, "damp": 0.4}]
+}

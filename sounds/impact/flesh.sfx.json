@@ -1,0 +1,11 @@
+{
+  "about": "A hit on a body: punch, shove into someone, a limb against a wall. Param power 0..1.",
+  "params": {"power": 0.8},
+  "vary": {"pitch": 1.5, "gain": 1.5},
+  "spatial": {"near": 1.2, "far": 30},
+  "layers": [
+    {"note": "meat and bone", "type": "impact", "material": "flesh", "shape": "block", "size": {"rand": [0.25, 0.5], "log": true}, "force": "$power", "hardness": {"rand": [0.3, 0.6]}, "noise": 1.3},
+    {"note": "the slap of skin", "type": "impact", "material": "flesh", "shape": "plate", "size": 0.08, "force": {"param": "power", "map": [[0, 0.05], [1, 0.6]]}, "hardness": 0.8, "gain": -10},
+    {"note": "clothes", "type": "friction", "kind": "scrape", "material": "cloth", "size": 0.5, "roughness": 0.6, "speed": [[0, 0], [0.01, 0.9], [0.1, 0]], "pressure": {"param": "power", "map": [[0, 0.1], [1, 0.5]]}, "dur": 0.12, "gain": -16}
+  ]
+}

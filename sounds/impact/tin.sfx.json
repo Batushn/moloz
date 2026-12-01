@@ -1,0 +1,12 @@
+{
+  "about": "Thin sheet metal or a tin can hit: bright, buzzy, short. Param power 0..1.",
+  "params": {"power": 0.8},
+  "vary": {"pitch": 1.5, "gain": 1.5},
+  "spatial": {"near": 1.5, "far": 50},
+  "layers": [
+    {"type": "impact", "material": "tin", "shape": ["plate", "shell"], "size": {"rand": [0.15, 0.45], "log": true}, "force": "$power", "hardness": {"rand": [0.6, 0.95]}, "ring": {"rand": [0.3, 0.7]}, "noise": 1.4, "gain": -4},
+    {"note": "the sheet flexes and buzzes against itself", "type": "scatter", "material": "tin", "size": 0.03, "count": {"rand": [3, 8]}, "spread": 0.06, "force": {"param": "power", "map": [[0, 0], [1, 0.5]]}, "ring": 0.4, "gain": -12},
+    {"type": "impact", "material": "tin", "shape": "shell", "size": {"rand": [0.15, 0.4]}, "at": {"rand": [0.06, 0.12]}, "force": {"param": "power", "map": [[0, 0], [1, 0.3]]}, "hardness": 0.7, "ring": 0.4, "chance": 0.6, "gain": -10}
+  ],
+  "fx": [{"type": "room", "size": 3, "wet": 0.18, "damp": 0.45}]
+}

@@ -1,0 +1,16 @@
+{
+  "about": "Footstep on a steel deck or plate floor: a dull clank that rings briefly. Params: weight 0..1, bare 0/1.",
+  "params": {"weight": 0.5, "bare": 0},
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "spatial": {"near": 1.0, "far": 35},
+  "layers": [
+    {"note": "heel (shoe)", "type": "impact", "material": "rubber", "size": {"rand": [0.05, 0.08]}, "hardness": {"rand": [0.6, 0.85]}, "noise": 1.4,
+     "force": {"param": "weight", "map": [[0, 0.25], [1, 1]]}, "gain": {"param": "bare", "map": [[0, -2], [1, -60]]}},
+    {"note": "heel (bare)", "type": "impact", "material": "flesh", "size": {"rand": [0.08, 0.12]}, "hardness": 0.3, "force": {"param": "weight", "map": [[0, 0.3], [1, 1]]}, "gain": {"param": "bare", "map": [[0, -60], [1, -3]]}},
+    {"note": "the plate: thick, bolted down, damped by the floor beneath", "type": "impact", "material": "metal", "shape": "plate", "size": {"rand": [1.0, 1.6]}, "hardness": 0.45,
+     "ring": 0.35, "damp": 0.5, "force": {"param": "weight", "map": [[0, 0.15], [1, 0.9]]}, "gain": -4},
+    {"note": "toe", "type": "impact", "material": "metal", "shape": "plate", "size": {"rand": [1.0, 1.5]}, "at": {"rand": [0.07, 0.12]}, "hardness": 0.3, "ring": 0.3, "damp": 0.5,
+     "force": {"param": "weight", "map": [[0, 0.1], [1, 0.5]]}, "gain": -10}
+  ],
+  "fx": [{"type": "room", "size": 4, "wet": 0.25, "damp": 0.3}]
+}

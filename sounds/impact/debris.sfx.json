@@ -1,0 +1,15 @@
+{
+  "about": "Crumbling bits after a wall or block is broken: chunks thump down, grit and dust trickle. Param power 0..1 (how much).",
+  "params": {"power": 0.8},
+  "vary": {"pitch": 1.5, "gain": 1.5},
+  "spatial": {"near": 2, "far": 60},
+  "layers": [
+    {"note": "chunks hit the floor (the floor answers each one)", "type": "scatter", "material": ["concrete", "stone"], "size": {"rand": [0.05, 0.1]}, "size_spread": 3, "count": {"rand": [6, 12]}, "spread": {"rand": [0.4, 0.7]},
+     "dynamics": 0.5, "hardness": 0.7, "modes": 3, "force": "$power", "noise": 1.5, "surface": "concrete", "surface_size": {"rand": [1.0, 1.8]}, "surface_gain": 1.2, "gain": -5},
+    {"note": "small pieces", "type": "scatter", "material": ["concrete", "stone"], "size": 0.09, "size_spread": 4, "count": {"rand": [20, 35]}, "spread": {"rand": [0.6, 1.0]}, "dynamics": 0.7, "at": 0.03,
+     "force": {"param": "power", "map": [[0, 0], [1, 0.7]]}, "surface": "concrete", "surface_gain": 0.4, "gain": -10},
+    {"note": "dust and grit trickling after", "type": "scatter", "material": "stone", "size": 0.002, "count": {"rand": [25, 45]}, "spread": {"rand": [1.2, 1.8]}, "shape": "decay", "dynamics": 0.9, "at": 0.2,
+     "force": {"param": "power", "map": [[0, 0], [1, 0.4]]}, "gain": -18}
+  ],
+  "fx": [{"type": "room", "size": 5, "wet": 0.2, "damp": 0.4}]
+}

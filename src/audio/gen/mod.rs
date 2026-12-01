@@ -16,6 +16,7 @@ use serde_json::Value;
 
 pub mod modal;
 pub mod sample;
+pub mod contact;
 
 pub type Builder = fn(&Spec, &mut Build) -> Result<Box<dyn Gen>>;
 
@@ -26,6 +27,9 @@ pub const GENERATORS: &[(&str, Builder, &str)] = &[
     ("pick", pick, "Plays one of several layers, chosen per play: {\"options\": [layer, ...], \"weights\": [1, 2, ...]} (weights optional)."),
     ("sample", sample::sample, sample::SAMPLE_DOC),
     ("grain", sample::grain, sample::GRAIN_DOC),
+    ("scatter", contact::scatter, contact::SCATTER_DOC),
+    ("friction", contact::friction, contact::FRICTION_DOC),
+    ("roll", contact::roll, contact::ROLL_DOC),
 ];
 
 pub fn build(kind: &str, spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
