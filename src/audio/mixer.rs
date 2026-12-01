@@ -86,6 +86,9 @@ pub struct Voice {
     pub targets: Vec<f32>,
     pub pitch: f32,
     pub gain: f32,
+    /// Extra gain set while playing (`Audio::set_gain`), on top of `gain`.
+    pub trim: f32,
+    trim_cur: f32,
     pub bus: usize,
     pub pos: Option<Vec3>,
     pub spatial: Spatial,
@@ -109,7 +112,7 @@ impl Voice {
     pub fn new(id: VoiceId, name: String, layers: Vec<Layer>, fx: Vec<Box<dyn Effect>>, params: Params, pitch: f32, gain: f32, bus: usize, pos: Option<Vec3>, spatial: Spatial, reverb: f32, length: Option<f32>, fade_in: f32, sr: f32) -> Voice {
         let targets = params.list.iter().map(|p| p.1).collect();
         let tail = fx.iter().map(|f| f.tail()).fold(0.0, f32::max) + 0.05;
-        Voice { id, name, layers, fx, params, targets, pitch, gain, bus, pos, spatial, reverb, length, fade_in, t: 0.0, tail, stop: None, occl: (0.0, 0.0), g: [0.0; 2], send: 0.0, air: [OnePole::new(20000.0, sr), OnePole::new(20000.0, sr)], done: false, buf: vec![[0.0; 2]; BLOCK] }
+        Voice { id, name, layers, fx, params, targets, pitch, gain, trim: 1.0, trim_cur: 1.0, bus, pos, spatial, reverb, length, fade_in, t: 0.0, tail, stop: None, occl: (0.0, 0.0), g: [0.0; 2], send: 0.0, air: [OnePole::new(20000.0, sr), OnePole::new(20000.0, sr)], done: false, buf: vec![[0.0; 2]; BLOCK] }
     }
 
     pub fn set_param(&mut self, name: &str, v: f32) {
@@ -154,7 +157,7 @@ impl Voice {
         let mut finished = false;
         for (i, s) in buf.iter_mut().enumerate() {
             let t = t0 + i as f32 / sr;
-            let mut g = self.gain;
+            let mut g = self.gain * (self.trim_cur + (self.trim - self.trim_cur) * (i as f32 / n as f32));
             if fade_in > 0.0 && t < fade_in {
                 g *= t / fade_in;
             }
@@ -171,6 +174,7 @@ impl Voice {
             s[0] *= g;
             s[1] *= g;
         }
+        self.trim_cur = self.trim;
         if finished || len.is_some_and(|l| t0 + dt >= l) {
             self.done = true;
         }
@@ -436,7 +440,7 @@ impl Mixer {
             }
             Cmd::Gain(id, g) => {
                 if let Some(v) = self.voices.iter_mut().find(|v| v.id == id) {
-                    v.gain = g;
+                    v.trim = g;
                 }
             }
             Cmd::Stop(id, fade) => {

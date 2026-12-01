@@ -184,6 +184,8 @@ struct BedState {
     bed: Bed,
     voice: VoiceId,
     gain: f32,
+    /// The gain the voice started with (set_gain is relative to it).
+    base: f32,
     sent: Vec<f32>,
     dead: bool,
 }
@@ -274,7 +276,7 @@ impl Audio {
         if let Some(a) = scape.acoustics {
             self.set_acoustics(a);
         }
-        let beds = scape.beds.iter().map(|b| BedState { bed: b.clone(), voice: 0, gain: f32::NAN, sent: vec![f32::NAN; b.params.len()], dead: false }).collect();
+        let beds = scape.beds.iter().map(|b| BedState { bed: b.clone(), voice: 0, gain: f32::NAN, base: 0.0, sent: vec![f32::NAN; b.params.len()], dead: false }).collect();
         let spots = scape.spots.iter().map(|_| (0.0, Vec::new())).collect();
         self.ambience.fade = fade.max(0.05);
         self.ambience.current = Some(Running { scape, beds, spots, t: 0.0 });
@@ -327,6 +329,7 @@ impl Audio {
                         play.gain = g;
                         b.voice = self.play_with(id, play);
                         b.gain = g;
+                        b.base = g;
                         b.sent = b.bed.params.iter().map(|(_, n)| n.at(t, &params)).collect();
                         if b.voice == 0 && !self.is_null() {
                             b.dead = true;
@@ -343,7 +346,7 @@ impl Audio {
             } else if b.voice != 0 {
                 if (g - b.gain).abs() > 0.05 {
                     b.gain = g;
-                    self.set_gain(b.voice, g);
+                    self.set_gain(b.voice, g - b.base);
                 }
                 for (i, (k, n)) in b.bed.params.iter().enumerate() {
                     let v = n.at(t, &params);

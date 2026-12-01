@@ -106,9 +106,13 @@ fn resonances(spec: &Spec, b: &mut Build) -> Result<Vec<Res>> {
         None => {}
         Some(Value::Array(list)) => {
             for r in list {
-                let a: Vec<f32> = r.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default();
-                if a.len() < 2 {
-                    bail!("{}: resonances are [freq, q, gain_dB]", spec.what);
+                let items = r.as_array().filter(|a| (2..=3).contains(&a.len())).ok_or_else(|| anyhow::anyhow!("{}: resonances are [freq, q, gain_dB]", spec.what))?;
+                let mut a = Vec::new();
+                for x in items {
+                    match crate::audio::patch::Num::parse(x, &mut b.rng)? {
+                        crate::audio::patch::Num::Const(v) => a.push(v),
+                        _ => bail!("{}: resonance values are numbers or {{\"rand\": [a, b]}}", spec.what),
+                    }
                 }
                 let (freq, q, gain) = (a[0], a[1].max(0.5), db(a.get(2).copied().unwrap_or(0.0)));
                 out.push(Res { freq, q, gain, f: [Svf::new(freq, q, b.sr), Svf::new(freq, q, b.sr)], d: Drift::new(b.rng.fork()) });

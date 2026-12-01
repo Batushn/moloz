@@ -419,7 +419,7 @@ impl Audio {
         self.send(Cmd::Place(v, pos));
     }
 
-    /// Voice gain in dB (on top of the patch's).
+    /// Voice gain in dB on top of the patch's own gain and variation (0 = as played).
     pub fn set_gain(&mut self, v: VoiceId, db: f32) {
         self.send(Cmd::Gain(v, dsp::db(db)));
     }

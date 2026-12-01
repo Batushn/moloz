@@ -142,7 +142,12 @@ impl Audio {
     /// A footstep on a surface (`moloz:step/<surface>`, falling back to concrete).
     /// `weight` 0..1: sneaking .. landing from a jump.
     pub fn footstep(&mut self, pos: Vec3, surface: &str, weight: f32) -> super::VoiceId {
-        let play = Play::at(pos).param("weight", weight);
+        self.footstep_with(pos, surface, weight, false)
+    }
+
+    /// `footstep` for bare feet (`bare` param of the step patches).
+    pub fn footstep_with(&mut self, pos: Vec3, surface: &str, weight: f32, bare: bool) -> super::VoiceId {
+        let play = Play::at(pos).param("weight", weight).param("bare", if bare { 1.0 } else { 0.0 });
         self.play_first(&[&format!("moloz:step/{surface}"), "moloz:step/concrete"], play)
     }
 

@@ -102,3 +102,21 @@ fn every_play_is_different() {
     let diff: f32 = x.iter().zip(&y).map(|(p, q)| (p[0] - q[0]).abs()).sum();
     assert!(diff > 1.0);
 }
+
+#[test]
+fn set_gain_is_relative_to_the_patch() {
+    let level = |patch_gain: f32, set: Option<f32>| {
+        let mut a = Audio::offline(48000.0, true);
+        let json = format!(r#"{{"gain": {patch_gain}, "loop": true, "layers": [{{"type": "noise"}}]}}"#);
+        let id = a.load_str("n", &json).unwrap();
+        let v = a.play_with(id, Play::default().seed(1));
+        if let Some(g) = set {
+            a.set_gain(v, g);
+        }
+        render(&mut a, 0.3);
+        rms(&render(&mut a, 0.5), 0)
+    };
+    let base = level(-20.0, None);
+    assert!((level(-20.0, Some(0.0)) - base).abs() < 0.5, "set_gain(0) keeps the patch gain");
+    assert!((level(-20.0, Some(-6.0)) - (base - 6.0)).abs() < 1.0);
+}
