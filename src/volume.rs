@@ -311,9 +311,22 @@ impl Volume {
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_t: f32) -> Option<(IVec3, f32, IVec3)> {
         let size = self.size.as_vec3();
         let inv = dir.recip();
-        let t1 = (Vec3::ZERO - origin) * inv;
-        let t2 = (size - origin) * inv;
-        let (tmin, tmax) = (t1.min(t2), t1.max(t2));
+        // Slabs. An axis the ray does not move along: inside it or a miss. (Computing it
+        // as 0 × ∞ gave NaN, which min/max skip, so a ray lying exactly in a face plane of
+        // the box, e.g. z = 0 for a body starting at the walking line, hit it from anywhere.)
+        let mut tmin = Vec3::splat(f32::NEG_INFINITY);
+        let mut tmax = Vec3::splat(f32::INFINITY);
+        for a in 0..3 {
+            if dir[a] == 0.0 {
+                if origin[a] < 0.0 || origin[a] >= size[a] {
+                    return None;
+                }
+            } else {
+                let (t1, t2) = ((0.0 - origin[a]) * inv[a], (size[a] - origin[a]) * inv[a]);
+                tmin[a] = t1.min(t2);
+                tmax[a] = t1.max(t2);
+            }
+        }
         let t_near = tmin.max_element();
         let t_far = tmax.min_element().min(max_t);
         let t0 = t_near.max(0.0);
@@ -362,6 +375,18 @@ fn sign(v: f32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ray_in_a_face_plane_misses_from_outside() {
+        let mut v = Volume::new(UVec3::new(4, 4, 1));
+        v.fill_box(IVec3::ZERO, IVec3::new(3, 3, 0), 1);
+        // Moving along x at z = 0 (the box's face), far above it: no hit.
+        assert!(v.raycast(Vec3::new(-2.0, 10.0, 0.0), Vec3::X, 20.0).is_none());
+        // Through it at the same z: a hit on the near face.
+        let (c, t, n) = v.raycast(Vec3::new(-2.0, 1.5, 0.0), Vec3::X, 20.0).expect("hit");
+        assert_eq!((c, n), (IVec3::new(0, 1, 0), IVec3::new(-1, 0, 0)));
+        assert!((t - 2.0).abs() < 1e-3);
+    }
 
     #[test]
     fn components_split_and_extract() {
