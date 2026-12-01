@@ -5,7 +5,7 @@ description: Build procedural worlds on Moloz — noise-driven terrain and biome
 
 # Procedural worlds on Moloz
 
-Worked example: `../games/forest` (island with forest, meadow, taiga, desert canyons,
+Worked example: `examples/forest/` in this repository (`cargo run --release --example forest`; island with forest, meadow, taiga, desert canyons,
 beaches, lakes; giant oaks, birches, pines, acacias, palms, cacti, boulders). Copy its
 structure: `palette.rs` (materials), `island.rs` (columns, biomes, terrain voxels,
 placement), `trees.rs` (plant builders), `main.rs` (game, time of day, HUD, commands).

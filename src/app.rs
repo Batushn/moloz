@@ -169,6 +169,7 @@ impl Engine {
     /// - `look X Y Z` — aim the camera at a point
     /// - `carve X Y Z RADIUS [POWER]` — destroy a sphere of voxels
     /// - `shoot RADIUS [POWER]` — carve where the camera is looking
+    /// - `blast X Y Z RADIUS [STRENGTH]` — an explosion: carves, scorches, pushes, dents
     /// - `explode X Y Z RADIUS STRENGTH` — push dynamic bodies away from a point
     /// - `style KEY VALUE` / `env KEY VALUE` — change one numeric field of `world.style` / `world.env`
     /// - `click X Y` — move the cursor to a pixel and press the left mouse button for one frame
@@ -291,6 +292,11 @@ impl Engine {
                     }
                     None => Ok("hit nothing".into()),
                 }
+            }
+            "blast" => {
+                need(4)?;
+                self.world.blast(Vec3::new(nums[0], nums[1], nums[2]), nums[3], nums.get(4).copied().unwrap_or(4.0));
+                Ok(String::new())
             }
             "explode" => {
                 need(5)?;

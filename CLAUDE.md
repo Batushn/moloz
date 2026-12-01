@@ -4,10 +4,12 @@ A voxel engine in Rust: ray-marched, physically based voxel rendering, destructi
 rigid-body physics, water, particles, volumetric fog. Games live in **another repository**
 (`../games`) and depend on this crate by path: `moloz = { path = "../../moloz" }`.
 
-This repository is only the engine: library, docs, the scene viewer example, and the
-skills in `.claude/skills/` (how to start a game, verify changes, build procedural worlds).
-Do not put game code here; add an engine feature only when a game needs it and it is
-general enough for other games.
+This repository is the engine: library, docs, examples (the scene viewer, the forest
+island game, the sound/sprite/puppet workbenches), media for the README, and the skills in
+`.claude/skills/` (how to start a game, verify changes, build procedural worlds, sprites,
+sound). `README.md` is the front page for people; `ROADMAP.md` the goal, plan and
+milestones (keep both current when features land). Do not put other game code here; add
+an engine feature only when a game needs it and it is general enough for other games.
 
 ## Layout
 
@@ -48,6 +50,9 @@ general enough for other games.
 | `src/procgen.rs` | Noise (`fbm2`, `ridge2`, `noise3`), `Rng`, shapes (`capsule`, `blob`, `cylinder`), `World::add_chunked` for huge terrain. |
 | `src/controller.rs` | `FirstPerson`: ready mouse-look/walk/sprint/crouch/jump/swim/fly character with carrying (E) and throwing, natural head bob (`head_bob`, `stepped`, `landed`); one `update` call per frame. |
 | `examples/viewer.rs` | Flies around a scene file: `scenes/demo.json` (plain), `scenes/cozy.json` (cozy diorama). The engine's own test bed. |
+| `examples/forest/` | **Forest Island**, the example game: a procedural island with biomes (`island.rs`: columns, biomes, chunked terrain; `trees.rs`: plants; `palette.rs`: materials), day and night, weather, fireflies, footsteps and a weather soundscape. Commands: `view X Y Z YAW PITCH` / `view off`, `overview`, `tp X Z [YAW PITCH]`, `time 0..3`, `biome X Z`, `blast X Y Z`, `hud off`, `status`; K cycles the weather; `-- SEED`, `--occupancy 2`. |
+| `tools/` | `gif.sh` (record a GIF of any program headless: `--live` frames → ffmpeg), `fetch_library.sh` (CC0 sound packs into the library). |
+| `docs/media/` | GIFs and stills used by `README.md` (recorded with `tools/gif.sh`). |
 | `examples/sprite.rs` | Bakes a sprite file into a preview sheet (colours, normals, lit). |
 | `examples/puppet.rs` | Poses a puppet through every move into a preview sheet. |
 | `examples/sfx.rs` | The sound workbench: `render` (WAV + spectrogram + measurements and warnings), `play`, `gens`, `list`, `check`. |
@@ -62,9 +67,10 @@ cargo run --release --example viewer               # window: WASD, mouse, LMB br
 cargo run --release --example viewer -- scenes/cozy.json
 ```
 
-The richer test scenes are games in `../games`: `showcase` (renderer features + benchmark
-flight) and `forest` (procedural island, biomes, giant trees). Use them to check engine
-changes; their commands are in `../games/CLAUDE.md`.
+The forest island (`cargo run --release --example forest`, 0.2 m voxels, 3.6 M voxels,
+~200 bodies) is the big test scene in this repository. More live in `../games` (a separate
+repository, when present): `showcase` (renderer features + benchmark flight), `lab`
+(structural physics stations); their commands are in `../games/CLAUDE.md`.
 
 **Check any visual or gameplay change without a window.** `--shot` runs headless, simulates
 `--frames` frames at 60 Hz, saves a PNG and prints body/voxel counts. `--do "FRAME: COMMAND"`
@@ -100,7 +106,7 @@ Windowed frame rate on Wayland is capped by the monitor the window lands on, eve
 `--novsync`, and an idle-ish GPU clocks down; judge GPU cost by `--bench` headless.
 
 Commands (`Engine::command` in `app.rs`): `cam X Y Z YAW PITCH`, `look X Y Z`,
-`carve X Y Z RADIUS [POWER]`, `shoot RADIUS [POWER]`, `explode X Y Z RADIUS STRENGTH`,
+`carve X Y Z RADIUS [POWER]`, `shoot RADIUS [POWER]`, `blast X Y Z RADIUS [STRENGTH]` (carve, scorch, push, dents: `World::blast`), `explode X Y Z RADIUS STRENGTH` (pushes dynamic bodies only),
 `style KEY VALUE`, `env KEY VALUE`, `click X Y` (press the left button at a pixel for one frame), `info`,
 `fallen` (lists dynamic bodies that are not debris: what came down), `timescale S`, `shake S`,
 `ignite X Y Z`, `extinguish X Y Z R`, `fires`, `hole X Y Z SOFT MEDIUM HARD`,
@@ -397,7 +403,7 @@ unless noted, all covered by `src/feature_tests.rs`.
 
 ## Procedural worlds
 
-`procgen.rs` has the building blocks; `../games/forest` is the worked example (biomes from
+`procgen.rs` has the building blocks; `examples/forest/` is the worked example (biomes from
 temperature/moisture noise, chunked terrain, parallel tree growth). Rules learned there:
 
 - Precompute per-column data (height, biome) once, then let `add_chunked`'s per-voxel

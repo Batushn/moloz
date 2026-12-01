@@ -5,23 +5,29 @@ description: Start a new game on the Moloz voxel engine — crate layout in the 
 
 # Starting a game on Moloz
 
-Games never live in the engine repository. They go in the games workspace next to it
-(`../games/<name>/` from the engine root), which is its own git repository.
+Games live in their own crate, never inside the engine repository (the only exceptions
+are the engine's examples: `examples/hello.rs` is the smallest game, `examples/forest/` a
+complete one — read them first).
 
 ## 1. Crate
 
+Anywhere, depending on the engine from GitHub:
+
 ```toml
-# ../games/<name>/Cargo.toml
 [package]
 name = "<name>"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-moloz = { path = "../../moloz" }
+moloz = { git = "https://github.com/Batushn/moloz" }
 ```
 
-Add `"<name>"` to `members` in `../games/Cargo.toml`.
+In the original workspace (an engine checkout with a `../games` workspace next to it, its
+own git repository), put it in `../games/<name>/` with `moloz = { path = "../../moloz" }`
+and add `"<name>"` to `members` in `../games/Cargo.toml`. Build with `--release` (debug
+builds are too slow for voxel worlds), or copy the `[profile.dev]` opt-levels from
+`../games/Cargo.toml`.
 
 ## 2. Skeleton
 

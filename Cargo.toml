@@ -2,6 +2,12 @@
 name = "moloz"
 version = "0.1.0"
 edition = "2021"
+description = "A voxel engine where everything can break: ray-traced voxels, destruction and structural physics, weather, procedurally modelled sound."
+repository = "https://github.com/Batushn/moloz"
+readme = "README.md"
+keywords = ["gamedev", "voxel", "engine", "raytracing", "audio"]
+categories = ["game-engines", "rendering"]
+publish = false
 
 [dependencies]
 anyhow = "1.0.105"
@@ -21,3 +27,9 @@ serde_json = "1.0.154"
 wgpu = "30.0.2"
 winit = "0.30.13"
 [workspace]
+
+# Debug builds: the engine optimised, so examples are usable without --release.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
