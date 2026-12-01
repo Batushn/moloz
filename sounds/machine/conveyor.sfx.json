@@ -1,0 +1,13 @@
+{
+  "about": "Belt or roller conveyor: rollers rumbling, the belt joint clacking over each roller, a geared drive whining. Param speed 0..1. Loop.",
+  "bus": "machines",
+  "loop": true,
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "params": {"speed": 1.0},
+  "spatial": {"near": 2.0, "far": 45},
+  "layers": [
+    {"type": "motor", "rpm": {"param": "speed", "map": [[0, 0], [1, 1400]]}, "ref_rpm": 1400, "blades": 0, "air": 0.1, "whine": 0.4, "order": 21, "bearing": 0.25, "rattle": 0.1, "thrum": 0.3, "size": 0.7, "gain": -6},
+    {"type": "motor", "rpm": {"param": "speed", "map": [[0, 0], [1, 260]]}, "ref_rpm": 260, "blades": 0, "air": 0.0, "whine": 0.0, "bearing": 0.4, "rattle": 1.0, "thrum": 0.6, "size": 2, "filter": ["lp", 3000]},
+    {"type": "noise", "colour": 1.5, "low": 60, "high": 1200, "drift": 0.6, "rate": 1.2, "level": "$speed", "gain": -14}
+  ]
+}

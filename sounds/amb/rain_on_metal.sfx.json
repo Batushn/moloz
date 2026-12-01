@@ -1,0 +1,11 @@
+{
+  "about": "Rain drumming on a sheet-metal roof heard from under it: pings and the panel's ring. Param intensity 0..1. Loop.",
+  "gain": -6,
+  "bus": "ambience",
+  "loop": true,
+  "params": {"intensity": 0.5},
+  "layers": [
+    {"type": "rain", "intensity": "$intensity", "surface": "tin", "body": "tin", "body_size": 2.5, "near": 0.8, "wash": 0.6, "drops": 600}
+  ],
+  "fx": [{"type": "eq", "bands": [["hp", 180], ["peak", 3500, 1.0, -3]]}]
+}

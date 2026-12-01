@@ -15,6 +15,12 @@ use anyhow::{bail, Result};
 use serde_json::Value;
 
 pub mod modal;
+pub mod air;
+pub mod water;
+pub mod fire;
+pub mod machine;
+pub mod wire;
+pub mod boom;
 
 pub type Builder = fn(&Spec, &mut Build) -> Result<Box<dyn Gen>>;
 
@@ -23,6 +29,17 @@ pub const GENERATORS: &[(&str, Builder, &str)] = &[
     ("impact", modal::impact, modal::IMPACT_DOC),
     ("group", group, "A nested stack of layers with its own timing: {\"layers\": [...]}. Its at/gain/filter/pitch apply to all of them."),
     ("pick", pick, "Plays one of several layers, chosen per play: {\"options\": [layer, ...], \"weights\": [1, 2, ...]} (weights optional)."),
+    ("noise", air::noise, air::NOISE_DOC),
+    ("wind", air::wind, air::WIND_DOC),
+    ("bubbles", water::bubbles, water::BUBBLES_DOC),
+    ("rain", water::rain, water::RAIN_DOC),
+    ("fire", fire::fire, fire::FIRE_DOC),
+    ("hum", machine::hum, machine::HUM_DOC),
+    ("motor", machine::motor, machine::MOTOR_DOC),
+    ("engine", machine::engine, machine::ENGINE_DOC),
+    ("wire", wire::wire, wire::WIRE_DOC),
+    ("tube", wire::tube, wire::TUBE_DOC),
+    ("rumble", boom::rumble, boom::RUMBLE_DOC),
 ];
 
 pub fn build(kind: &str, spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {

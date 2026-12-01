@@ -1,0 +1,11 @@
+{
+  "about": "A wood fire: lapping roar, hiss, crackles and sap pops. Param size 0..1 (0.15 candle/torch, 0.5 campfire, 1 burning building). Loop.",
+  "gain": -3,
+  "bus": "ambience",
+  "loop": true,
+  "params": {"size": 0.5},
+  "reverb": 0.2,
+  "layers": [
+    {"type": "fire", "size": "$size", "crackle": 0.7, "roar": 0.7, "hiss": 0.4}
+  ]
+}

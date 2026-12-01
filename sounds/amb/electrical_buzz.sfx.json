@@ -1,0 +1,10 @@
+{
+  "about": "Fluorescent tube or neon sign buzzing: needle-sharp 100 Hz buzz rattling its fitting, mains harmonics, an uneven ballast. Loop; place it at the lamp.",
+  "bus": "ambience",
+  "loop": true,
+  "spatial": {"near": 1.0, "far": 18},
+  "layers": [
+    {"type": "hum", "freq": 50, "harmonics": 14, "even": 0.7, "buzz": 0.9, "sharp": 12, "casing": 1350, "noise": 0.3, "drift": 0.7, "gain": -4},
+    {"type": "hum", "freq": 100.3, "harmonics": 4, "even": 0.3, "buzz": 0.3, "sharp": 4, "casing": 3100, "noise": 0, "drift": 1.0, "gain": -16}
+  ]
+}

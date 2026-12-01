@@ -1,0 +1,12 @@
+{
+  "about": "Thunder. Param distance 0..1: 0 a strike right here (tearing crack, then rolls), 1 far away (only low rolling). Play it distance/343 s after the flash (Event::Lightning).",
+  "gain": -2,
+  "bus": "ambience",
+  "params": {"distance": 0.4},
+  "vary": {"pitch": 1.5, "gain": 2},
+  "reverb": 0.4,
+  "layers": [
+    {"type": "rumble", "kind": "thunder", "size": 1.0, "distance": "$distance", "crackle": 0.8, "rolls": {"rand": [3, 6]}}
+  ],
+  "fx": [{"type": "delay", "time": {"rand": [0.7, 1.4]}, "feedback": 0.3, "wet": 0.25, "tone": 600}]
+}

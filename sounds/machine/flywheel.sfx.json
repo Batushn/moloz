@@ -1,0 +1,14 @@
+{
+  "about": "A huge flywheel or turbine wheel turning: deep swish once per turn, bearing groan, air drag rising with speed. Param speed 0..1 (spin up/down by moving it slowly). Loop.",
+  "gain": 0,
+  "bus": "machines",
+  "loop": true,
+  "vary": {"pitch": 1.5, "gain": 2.5},
+  "params": {"speed": 0.8},
+  "spatial": {"near": 3.0, "far": 80},
+  "layers": [
+    {"type": "motor", "rpm": {"param": "speed", "map": [[0, 0], [1, 180]]}, "ref_rpm": 150, "blades": 6, "air": 0.8, "whine": 0.15, "order": 40, "bearing": 0.35, "rattle": 0.2, "thrum": 1.0, "size": 4},
+    {"type": "noise", "colour": 1.9, "low": 25, "high": 180, "drift": 0.7, "rate": 0.2, "level": "$speed", "gain": -6}
+  ],
+  "fx": [{"type": "room", "size": 12, "wet": 0.35, "damp": 0.4}]
+}

@@ -1,0 +1,11 @@
+{
+  "about": "Room tone of a large concrete space (bunker hall, garage, stairwell): low air movement, two room modes, faint far ventilation. Loop.",
+  "gain": -6,
+  "bus": "ambience",
+  "loop": true,
+  "layers": [
+    {"type": "noise", "colour": 1.7, "low": 25, "high": 700, "drift": 0.5, "rate": 0.08, "gusts": 0.3, "resonances": [[57, 7, -2], [96, 9, -6], [131, 10, -9]]},
+    {"type": "noise", "colour": 1.0, "low": 300, "high": 3200, "drift": 0.6, "rate": 0.05, "gain": -18},
+    {"type": "hum", "freq": 50, "harmonics": 6, "buzz": 0.1, "noise": 0, "drift": 0.8, "gain": -30}
+  ]
+}

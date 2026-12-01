@@ -1,0 +1,11 @@
+{
+  "about": "A weapon or capacitor charging: an inverter's whine rising with the charge, electric buzz and crackle growing. Param charge 0..1 (raise it over the charge time; stop the voice on firing). Loop.",
+  "bus": "sfx",
+  "loop": true,
+  "params": {"charge": 0.3},
+  "layers": [
+    {"type": "motor", "rpm": {"param": "charge", "map": [[0, 3000], [1, 16000]]}, "ref_rpm": 6000, "blades": 0, "air": 0.0, "whine": 1.0, "order": 9, "bearing": 0.3, "rattle": 0, "thrum": 0, "wander": 0.1, "size": 0.2, "gain": 8},
+    {"type": "hum", "freq": {"param": "charge", "map": [[0, 60], [1, 220]]}, "harmonics": 8, "buzz": 0.8, "sharp": 10, "casing": 2400, "noise": 0.5, "drift": 0.8, "level": {"param": "charge", "map": [[0, 0.2], [1, 1]]}, "gain": 2},
+    {"type": "fire", "size": {"param": "charge", "map": [[0, 0.02], [0.5, 0.15], [1, 0.6]]}, "crackle": 1.0, "roar": 0, "hiss": 0.6, "pops": 0, "filter": ["hp", 1500], "gain": -2}
+  ]
+}

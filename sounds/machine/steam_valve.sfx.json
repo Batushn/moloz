@@ -1,0 +1,11 @@
+{
+  "about": "A valve opening and a burst of steam: the clank of the wheel, the hiss jetting out of the pipe (a whistle in it), sputtering as it dies down.",
+  "bus": "sfx",
+  "vary": {"pitch": 1.5, "gain": 2},
+  "layers": [
+    {"type": "impact", "material": "metal", "shape": "tube", "size": 0.25, "force": 0.6, "hardness": 0.8, "ring": 0.35, "gain": -10},
+    {"type": "noise", "colour": 0.2, "low": {"rand": [700, 1100]}, "high": [[0, 6000], [0.15, 14000], [2.0, 7000]], "drift": 0.6, "rate": 3, "at": 0.04, "env": [[0, 0], [0.05, 1], [0.7, 0.7], [1.8, 0.15], [2.4, 0]], "gain": -2},
+    {"type": "tube", "freq": {"rand": [1800, 2600]}, "feedback": 0.9, "breath": 0.8, "jitter": 0.8, "at": 0.06, "env": [[0, 0], [0.1, 0.6], [1.0, 0.3], [2.0, 0]], "gain": -16},
+    {"type": "bubbles", "rate": 40, "rmin": 0.5, "rmax": 2, "rise": 0.3, "at": 1.2, "dur": 1.0, "fade": 0.6, "gain": -18}
+  ]
+}

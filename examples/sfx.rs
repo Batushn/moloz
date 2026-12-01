@@ -108,6 +108,10 @@ fn render(name: &str, o: &Opts) -> Result<(Vec<[f32; 2]>, Vec<(usize, usize)>, f
 
 fn stem(name: &str) -> String {
     let base = name.trim_start_matches("moloz:").trim_end_matches(".json").trim_end_matches(".sfx");
+    // Files: just their name; built-ins: their path with '_'.
+    if name.ends_with(".json") {
+        return Path::new(base).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    }
     Path::new(base).to_string_lossy().replace(['/', '\\'], "_")
 }
 
@@ -138,7 +142,7 @@ fn cmd_render(name: &str, o: &Opts, quiet: bool) -> Result<usize> {
         let v = analysis::variation(&reports);
         let note = if v < 0.7 { "  WARNING: variants nearly identical: add {\"rand\": [a, b]} ranges, pick, vary" } else { "" };
         if !quiet || !note.is_empty() {
-            println!(" variation between plays: {v:.2} dB{note}");
+            println!("{} variation between plays: {v:.2} dB{note}", if quiet { name } else { "" });
         }
         if !note.is_empty() {
             warnings += 1;

@@ -1,0 +1,15 @@
+{
+  "about": "Diesel generator: single-cylinder-pair thump through a short exhaust, alternator whine and hum, rattling panels. Params rpm 0..1 (0 stopped, 0.3 idle, 1 full speed) and load 0..1. Loop.",
+  "gain": -2,
+  "bus": "machines",
+  "loop": true,
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "params": {"rpm": 0.75, "load": 0.4},
+  "spatial": {"near": 2.0, "far": 70},
+  "layers": [
+    {"type": "engine", "rpm": {"param": "rpm", "map": [[0, 0], [0.3, 750], [1, 1800]]}, "throttle": "$load", "cylinders": 2, "exhaust": 0.9, "muffler": 0.55, "intake": 0.3, "mech": 0.7, "jitter": 0.4, "body": 700, "size": 1.6},
+    {"type": "motor", "rpm": {"param": "rpm", "map": [[0, 0], [0.3, 750], [1, 1800]]}, "ref_rpm": 1500, "blades": 9, "air": 0.25, "whine": 0.35, "order": 12, "bearing": 0.2, "rattle": 0.4, "thrum": 0.5, "size": 0.8, "gain": -8},
+    {"type": "hum", "freq": {"param": "rpm", "map": [[0, 0], [0.3, 21], [1, 50]]}, "harmonics": 12, "buzz": 0.3, "casing": 380, "noise": 0.1, "drift": 0.6, "level": {"param": "rpm", "map": [[0, 0], [0.3, 0.3], [1, 1]]}, "gain": -6}
+  ],
+  "fx": [{"type": "room", "size": 2.5, "wet": 0.25, "damp": 0.4}]
+}

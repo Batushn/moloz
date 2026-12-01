@@ -1,0 +1,9 @@
+{
+  "about": "Room tone of a small closed room (office, cell, bedroom): quiet air, a small room's modes, distant faint city/building wash. Loop.",
+  "bus": "ambience",
+  "loop": true,
+  "layers": [
+    {"type": "noise", "colour": 1.4, "low": 40, "high": 2200, "drift": 0.45, "rate": 0.1, "gusts": 0.15, "resonances": [[118, 6, -6], [176, 7, -9], [241, 8, -11]], "gain": -6},
+    {"type": "noise", "colour": 1.0, "low": 1500, "high": 7000, "drift": 0.5, "rate": 0.06, "gain": -26}
+  ]
+}

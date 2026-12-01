@@ -1,0 +1,12 @@
+{
+  "about": "Laser pistol shot: a struck-wire 'pew' (dispersion chirp) with quick spring echoes, a crisp electric snap, the gun's small mechanical click.",
+  "bus": "sfx",
+  "vary": {"pitch": 1.2, "gain": 1.5},
+  "limit": 6,
+  "layers": [
+    {"type": "wire", "stages": {"rand": [100, 140]}, "coef": {"rand": [0.83, 0.87]}, "loop": {"rand": [0.022, 0.03]}, "feedback": 0.35, "damp": 6500, "excite": "click", "hardness": 0.9, "bright": 0.8, "filter": [["hp", 350], ["peak", 2600, 0.8, 3]]},
+    {"type": "noise", "colour": 0.0, "low": 2500, "high": 12000, "drift": 0, "env": {"attack": 0.0005, "decay": 0.03}, "gain": -16},
+    {"type": "impact", "material": "metal", "shape": "bar", "size": 0.05, "force": 0.4, "hardness": 0.9, "ring": 0.15, "gain": -18}
+  ],
+  "fx": [{"type": "drive", "amount": 0.5, "tone": 11000}]
+}

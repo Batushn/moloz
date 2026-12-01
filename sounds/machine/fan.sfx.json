@@ -1,0 +1,12 @@
+{
+  "about": "Electric fan / extractor: blades chopping air, motor whine, bearing hiss; spins up and down with param speed 0..1. Loop.",
+  "gain": 5,
+  "bus": "machines",
+  "loop": true,
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "params": {"speed": 1.0},
+  "spatial": {"near": 1.0, "far": 30},
+  "layers": [
+    {"type": "motor", "rpm": {"param": "speed", "map": [[0, 0], [1, 1350]]}, "ref_rpm": 1350, "blades": 5, "air": 0.6, "whine": 0.25, "order": 30, "bearing": 0.25, "rattle": 0.15, "thrum": 0.3, "size": 0.4}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "about": "Power transformer / substation: 100 Hz core hum with uneven harmonics, buzzing laminations rattling the tank, a cooling fan's air. Loop; place it at the unit.",
+  "bus": "machines",
+  "loop": true,
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "spatial": {"near": 2.0, "far": 40},
+  "layers": [
+    {"type": "hum", "freq": 100, "harmonics": 12, "even": 0.9, "buzz": 1.0, "sharp": 4, "casing": 520, "noise": 0.8, "drift": 0.8, "gain": 2},
+    {"type": "hum", "freq": 100.15, "harmonics": 3, "buzz": 0.6, "sharp": 8, "casing": 1370, "noise": 0, "drift": 1.0, "gain": -12},
+    {"type": "noise", "colour": 1.0, "low": 150, "high": 3000, "drift": 0.5, "rate": 0.2, "resonances": [[237, 18, 4], [389, 22, 2], [611, 25, 0]], "gain": -18},
+    {"type": "motor", "rpm": 1400, "ref_rpm": 1400, "blades": 7, "air": 0.4, "whine": 0.05, "bearing": 0.1, "thrum": 0.1, "size": 0.6, "gain": -14}
+  ]
+}

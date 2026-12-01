@@ -1,0 +1,16 @@
+{
+  "about": "A bunker's air plant: enormous fans pushing air through ducts, a deep slow throb, duct resonances, metal ticking and distant motors. Param speed 0..1. Loop.",
+  "gain": 1,
+  "bus": "machines",
+  "loop": true,
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "params": {"speed": 1.0},
+  "spatial": {"near": 4.0, "far": 120},
+  "layers": [
+    {"type": "motor", "rpm": {"param": "speed", "map": [[0, 0], [1, 420]]}, "ref_rpm": 420, "blades": 8, "air": 1.0, "whine": 0.1, "order": 14, "bearing": 0.15, "rattle": 0.35, "thrum": 1.0, "size": 5},
+    {"type": "noise", "colour": 1.3, "low": 60, "high": 1800, "drift": 0.5, "rate": 0.12, "gusts": 0.4, "level": "$speed", "resonances": [[88, 6, 0], [176, 8, -4], [262, 9, -8]], "gain": -4},
+    {"type": "motor", "rpm": {"param": "speed", "map": [[0, 0], [1, 1480]]}, "ref_rpm": 1480, "blades": 0, "air": 0.1, "whine": 0.25, "order": 16, "bearing": 0.2, "rattle": 0.0, "thrum": 0.3, "hum": 0.5, "size": 1, "gain": -14},
+    {"type": "hum", "freq": 100, "harmonics": 6, "even": 0.8, "buzz": 0.25, "casing": 300, "noise": 0, "drift": 0.8, "level": "$speed", "gain": -18}
+  ],
+  "fx": [{"type": "room", "size": 15, "wet": 0.4, "damp": 0.45}]
+}

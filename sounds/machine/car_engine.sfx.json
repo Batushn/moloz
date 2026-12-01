@@ -1,0 +1,13 @@
+{
+  "about": "Four-cylinder car engine heard from outside, exhaust side. Params rpm 0..1 (0 idle 800 rpm, 1 red line 6500) and throttle 0..1 (0 coasting, 1 full load). Loop.",
+  "gain": -8,
+  "bus": "machines",
+  "loop": true,
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "params": {"rpm": 0.0, "throttle": 0.2},
+  "spatial": {"near": 2.0, "far": 120},
+  "layers": [
+    {"type": "engine", "rpm": {"param": "rpm", "map": [[0, 800], [1, 6500]]}, "throttle": "$throttle", "cylinders": 4, "exhaust": 1.9, "muffler": 0.55, "intake": 0.5, "mech": 0.35, "jitter": 0.3, "body": 950},
+    {"type": "noise", "colour": 1.0, "low": 300, "high": 4000, "drift": 0.5, "rate": 0.5, "level": {"mul": [{"param": "rpm", "map": [[0, 0.15], [1, 1]]}, {"param": "throttle", "map": [[0, 0.5], [1, 1]]}]}, "gain": -30}
+  ]
+}

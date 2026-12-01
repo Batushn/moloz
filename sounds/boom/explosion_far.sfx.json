@@ -1,0 +1,13 @@
+{
+  "about": "A big explosion far away: a dull thud that arrives softened, then a long rolling rumble with echoes. Param size 0..1.",
+  "gain": -6,
+  "bus": "sfx",
+  "params": {"size": 0.8},
+  "vary": {"pitch": 1.5, "gain": 2},
+  "reverb": 0.6,
+  "spatial": {"near": 50, "far": 3000, "rolloff": 0.6},
+  "layers": [
+    {"type": "rumble", "kind": "blast", "size": "$size", "distance": {"rand": [0.65, 0.9]}, "crackle": {"rand": [0.1, 0.5]}}
+  ],
+  "fx": [{"type": "delay", "time": {"rand": [0.6, 1.1]}, "feedback": 0.35, "wet": 0.3, "tone": 500}]
+}
