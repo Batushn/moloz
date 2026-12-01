@@ -8,7 +8,8 @@ This repository is the engine: library, docs, examples (the scene viewer, the fo
 island game, the sound/sprite/puppet workbenches), media for the README, and the skills in
 `.claude/skills/` (how to start a game, verify changes, build procedural worlds, sprites,
 sound). `README.md` is the front page for people; `ROADMAP.md` the goal, plan and
-milestones (keep both current when features land). Do not put other game code here; add
+milestones (keep both current when features land); `CONTRIBUTING.md` how outside
+contributions are checked. MIT licence (`LICENSE`); the font is OFL (`assets/OFL.txt`). Do not put other game code here; add
 an engine feature only when a game needs it and it is general enough for other games.
 
 ## Layout

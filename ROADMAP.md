@@ -44,7 +44,7 @@ Someone who clones the repository can make a small game in an afternoon.
 - [x] GIF recording tool, headless audio recording
 - [ ] CI green on Linux, Windows and macOS (`.github/workflows/ci.yml` builds, tests and
       checks every sound; still to add: a headless shot on a software adapter)
-- [ ] A licence for the engine (decided by the owner)
+- [x] Open source under the MIT licence; CONTRIBUTING.md
 - [ ] `cargo generate` / template for a new game crate; `moloz-new-game` skill updated for it
 - [ ] API pass on the prelude: names, error messages, docs on every public item
 - [ ] Settings basics every game needs: window mode, resolution scale, volume sliders,

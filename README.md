@@ -209,3 +209,17 @@ Moloz is young and moving fast: the API changes as games need things, and there 
 releases yet. It is developed on Linux with an NVIDIA GPU; other platforms should work
 through wgpu and cpal but are not tested regularly. See [ROADMAP.md](ROADMAP.md) for what
 comes next and the known limits in [CLAUDE.md](CLAUDE.md).
+
+## Contributing
+
+Moloz is meant to grow like Blender: built by the people who use it. Pick anything from
+[ROADMAP.md](ROADMAP.md), fix a known limit, add sounds, scenes or examples, or test it on
+your hardware — [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, check and send a
+change.
+
+## Licence
+
+[MIT](LICENSE) — use it for anything, commercial games included. The bundled font
+(`assets/font.ttf`, Noto Sans) is under the SIL Open Font License ([assets/OFL.txt](assets/OFL.txt)).
+Sound recordings fetched by `tools/fetch_library.sh` are CC0 and are not part of the
+repository.
