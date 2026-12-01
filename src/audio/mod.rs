@@ -22,6 +22,8 @@ pub mod gen;
 pub mod library;
 pub mod mixer;
 pub mod patch;
+#[cfg(test)]
+mod tests;
 
 use anyhow::{anyhow, bail, Context, Result};
 use glam::Vec3;
