@@ -201,6 +201,9 @@ pub struct World {
     pub(crate) loads: std::collections::HashMap<BodyId, (f32, Vec3)>,
     pub(crate) steps: u64,
     pub(crate) events: Vec<crate::events::Event>,
+    /// A copy of the event queue that only the audio system drains (the game's
+    /// `take_events` does not empty it).
+    pub(crate) sound_events: Vec<crate::events::Event>,
     pub(crate) joints: BTreeMap<crate::joints::JointId, crate::joints::JointInfo>,
     pub(crate) next_joint: crate::joints::JointId,
     pub(crate) ropes: BTreeMap<crate::joints::RopeId, crate::joints::Rope>,
@@ -266,6 +269,7 @@ impl World {
             loads: std::collections::HashMap::new(),
             steps: 0,
             events: Vec::new(),
+            sound_events: Vec::new(),
             joints: BTreeMap::new(),
             next_joint: 1,
             ropes: BTreeMap::new(),

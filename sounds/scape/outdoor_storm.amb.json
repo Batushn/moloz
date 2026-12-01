@@ -1,0 +1,15 @@
+{
+  "about": "Outdoors in bad weather, driven by world.weather: rain (on the ground and on metal roofs nearby), gusting wind, thunder now and then when there is lightning. Params rain, wind, thunder follow the weather unless set.",
+  "acoustics": "outdoor",
+  "params": {"rain": 0.6, "wind": 0.5, "thunder": 0.3},
+  "beds": [
+    {"sound": "moloz:amb/wind", "gain": {"param": "wind", "map": [[0, -40], [0.2, -18], [1, -4]]}, "params": {"strength": "$wind"}, "min": -38},
+    {"sound": "moloz:amb/rain", "gain": {"param": "rain", "map": [[0, -60], [0.05, -22], [1, -4]]}, "params": {"intensity": "$rain"}, "min": -50},
+    {"sound": "moloz:amb/rain_on_metal", "gain": {"param": "rain", "map": [[0, -60], [0.2, -26], [1, -12]]}, "params": {"intensity": "$rain"}, "min": -50}
+  ],
+  "spots": [
+    {"sound": "moloz:boom/thunder", "rate": {"param": "thunder", "map": [[0, 0], [0.05, 0.6], [1, 4]]}, "distance": [30, 50], "height": [15, 40],
+     "params": {"distance": {"rand": [800, 4000]}}, "limit": 2,
+     "note": "placed near for panning only; the distance param shapes how far it sounds"}
+  ]
+}

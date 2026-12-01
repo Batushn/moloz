@@ -1,0 +1,11 @@
+{
+  "about": "Out in the snow: open air, a cold wind that rises and falls, a far-off knock of something frozen. Param wind follows the weather unless set. For the hush of deep snow, also muffle the sfx bus a little (audio.muffle).",
+  "acoustics": "field",
+  "params": {"wind": 0.4},
+  "beds": [
+    {"sound": "moloz:amb/wind", "gain": {"param": "wind", "map": [[0, -32], [0.3, -14], [1, -3]]}, "params": {"strength": "$wind"}, "min": -40}
+  ],
+  "spots": [
+    {"sound": "moloz:impact/wood", "rate": 1.0, "distance": [30, 80], "height": [0, 10], "gain": -20, "params": {"power": {"rand": [0.1, 0.3]}}, "limit": 1}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "about": "An old wooden door opening: latch click (modelled metal), a recorded creak (Kenney CC0) stretched a little per play, and the door's panel knocking the stop at the end (modelled wood).",
+  "vary": {"gain": 1.0},
+  "layers": [
+    {"type": "impact", "material": "metal", "shape": "bar", "size": 0.06, "hardness": 0.9, "force": 0.6, "damp": 0.9, "ring": 0.25, "gain": -10,
+     "repeat": {"count": 2, "every": 0.045, "jitter": 0.01, "gain": -5}},
+    {"type": "sample", "file": "kenney/rpg-audio/Audio/creak*.ogg", "at": 0.12, "speed": {"rand": [0.8, 1.0]}, "gain": -4,
+     "filter": [["hp", 120], ["peak", 900, 1.2, 3]]},
+    {"type": "impact", "material": "wood", "shape": "plate", "size": 1.8, "hardness": 0.35, "force": 0.7, "at": {"rand": [1.05, 1.25]}, "gain": -3,
+     "bounces": 1, "bounce_time": 0.06, "restitution": 0.3}
+  ],
+  "fx": [{"type": "room", "size": 4, "wet": 0.25, "damp": 0.5}]
+}

@@ -1,0 +1,16 @@
+{
+  "about": "A room deep in a concrete bunker: dead air, a vent breathing, fluorescent buzz, pipes dripping, the building's machines far away. Params: alarm 0..1 (louder far machinery, vents thrown open), power 0..1 (buzz and hvac; 0 = blackout).",
+  "acoustics": "bunker",
+  "params": {"alarm": 0, "power": 1},
+  "beds": [
+    {"sound": "moloz:amb/roomtone_concrete", "gain": -4},
+    {"sound": "moloz:amb/hvac", "gain": {"param": "power", "map": [[0, -70], [0.3, -22], [1, -12]]}},
+    {"sound": "moloz:amb/electrical_buzz", "gain": {"param": "power", "map": [[0, -70], [0.5, -34], [1, -26]]}, "min": -55},
+    {"sound": "moloz:amb/distant_machinery", "gain": {"param": "alarm", "map": [[0, -20], [1, -8]]}}
+  ],
+  "spots": [
+    {"sound": "moloz:amb/drip", "rate": 9, "distance": [2, 9], "height": [-1, 2.5], "gain": -10, "limit": 3},
+    {"sound": "moloz:impact/metal", "rate": {"param": "alarm", "map": [[0, 1.5], [1, 6]]}, "distance": [12, 30], "height": [-2, 6],
+     "gain": -16, "params": {"power": {"rand": [0.2, 0.6]}}, "limit": 2}
+  ]
+}

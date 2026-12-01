@@ -18,6 +18,8 @@ use crate::world::{BodyId, World};
 use glam::Vec3;
 
 pub const MAX_EVENTS: usize = 1024;
+/// Length of the audio system's event queue.
+pub const MAX_SOUND_EVENTS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -50,7 +52,19 @@ impl World {
         if self.events.len() >= MAX_EVENTS {
             self.events.remove(0);
         }
+        // The audio system's own copy (sounds of impacts, blasts, thunder), short and lossy.
+        if !matches!(event, Event::TriggerEnter { .. } | Event::TriggerExit { .. } | Event::Custom { .. }) {
+            if self.sound_events.len() >= MAX_SOUND_EVENTS {
+                self.sound_events.remove(0);
+            }
+            self.sound_events.push(event.clone());
+        }
         self.events.push(event);
+    }
+
+    /// Events not yet turned into sounds (drained by `Audio::update`).
+    pub fn take_sound_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.sound_events)
     }
 
     /// Posts a custom event, e.g. `post_event("door", "opened")`.

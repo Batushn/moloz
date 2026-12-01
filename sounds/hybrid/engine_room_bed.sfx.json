@@ -1,0 +1,15 @@
+{
+  "about": "Endless engine-room bed: granular texture spun from short engine recordings (Kenney CC0), slowed and darkened so no loop is ever heard, with a slow structural ring (modelled metal) now and then. Param load 0..1 speeds the machines up. Loops until stopped.",
+  "bus": "ambience",
+  "loop": true,
+  "params": {"load": 0.4},
+  "layers": [
+    {"type": "grain", "file": "kenney/sci-fi-sounds/Audio/spaceEngineLow_*.ogg", "density": 24, "size": {"rand": [0.25, 0.4]}, "size_jitter": 0.4,
+     "speed": {"param": "load", "map": [[0, 0.45], [1, 0.75]]}, "pitch_jitter": 0.6, "pan_spread": 0.8, "normalize": true,
+     "filter": [["lp", {"param": "load", "map": [[0, 900], [1, 2200]]}], ["hp", 45], ["lowshelf", 120, 0.7, -4]], "gain": -6},
+    {"type": "grain", "file": "kenney/sci-fi-sounds/Audio/engineCircular_*.ogg", "density": 8, "size": 0.5, "speed": 0.5, "pan_spread": 1.0,
+     "normalize": true, "filter": ["bp", 300, 0.7], "gain": -16},
+    {"type": "impact", "material": "metal", "shape": "tube", "size": 2.5, "hardness": 0.2, "force": 0.25, "ring": 1.5, "at": {"rand": [0.5, 3.0]},
+     "filter": ["lp", 1200], "gain": -18}
+  ]
+}

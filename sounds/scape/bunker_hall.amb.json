@@ -1,0 +1,17 @@
+{
+  "about": "A huge hall of the bunker (dormitories, an atrium): a big concrete space ringing with the whole building's machines and air, distant knocks and drips echoing. Params: crowd 0..1 (people around: more knocks and handling nearby), alarm 0..1.",
+  "acoustics": "hall",
+  "params": {"crowd": 0.3, "alarm": 0},
+  "beds": [
+    {"sound": "moloz:amb/roomtone_concrete", "gain": -2},
+    {"sound": "moloz:amb/hvac", "gain": -16},
+    {"sound": "moloz:amb/distant_machinery", "gain": {"param": "alarm", "map": [[0, -12], [1, -4]]}},
+    {"sound": "moloz:amb/electrical_buzz", "gain": -34, "min": -55}
+  ],
+  "spots": [
+    {"sound": "moloz:amb/drip", "rate": 5, "distance": [6, 20], "height": [-1, 8], "gain": -10, "limit": 3},
+    {"sound": "moloz:impact/metal", "rate": 2.5, "distance": [20, 45], "height": [0, 12], "gain": -12, "params": {"power": {"rand": [0.3, 0.8]}}, "limit": 2},
+    {"sound": "moloz:impact/wood", "rate": {"param": "crowd", "map": [[0, 0], [1, 14]]}, "distance": [5, 18], "height": [-1, 1], "gain": -18,
+     "params": {"power": {"rand": [0.1, 0.4]}}, "limit": 3}
+  ]
+}

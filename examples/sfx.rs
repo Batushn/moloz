@@ -8,6 +8,8 @@
 //! sfx list                              the built-in sounds (moloz:...)
 //! sfx check                             parses and renders every built-in, prints warnings
 //! sfx all [DIR]                         renders every built-in into DIR (default shots/sfx)
+//! sfx index [DIR...]                    indexes recordings (default: the library roots) into index.json
+//! sfx search WORD... [-WORD]            finds indexed recordings by folder/file words
 //! ```
 //! PATCH is a file (`foo.sfx.json`) or a name (`moloz:impact/wood`).
 
@@ -148,27 +150,32 @@ fn cmd_render(name: &str, o: &Opts, quiet: bool) -> Result<usize> {
 }
 
 fn builtins() -> Vec<String> {
+    builtin_files(".sfx.json")
+}
+
+/// Built-in files with a suffix (`.sfx.json` patches, `.amb.json` soundscapes) as `moloz:` names.
+fn builtin_files(suffix: &str) -> Vec<String> {
     let root = audio::library::builtin_dir();
     let mut out = Vec::new();
-    fn walk(d: &Path, root: &Path, out: &mut Vec<String>) {
+    fn walk(d: &Path, root: &Path, suffix: &str, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(d) else { return };
         let mut v: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
         v.sort();
         for p in v {
             if p.is_dir() {
-                walk(&p, root, out);
-            } else if let Some(n) = p.to_str().and_then(|s| s.strip_suffix(".sfx.json")) {
+                walk(&p, root, suffix, out);
+            } else if let Some(n) = p.to_str().and_then(|s| s.strip_suffix(suffix)) {
                 let rel = Path::new(n).strip_prefix(root).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
                 out.push(format!("moloz:{rel}"));
             }
         }
     }
-    walk(&root, &root, &mut out);
+    walk(&root, &root, suffix, &mut out);
     out
 }
 
 fn main() -> Result<()> {
-    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).try_init();
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,symphonia_metadata=error,symphonia_core=error")).try_init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (rest, o) = parse(&args)?;
     match rest.first().map(String::as_str) {
@@ -202,6 +209,46 @@ fn main() -> Result<()> {
                 Err(e) => bail!("playing needs the sample generator: {e:#}\n(the WAV is at {})", tmp.display()),
             }
         }
+        Some("index") => {
+            let lib = audio::Library::new(48000.0);
+            let roots: Vec<PathBuf> = if rest.len() > 1 { rest[1..].iter().map(PathBuf::from).collect() } else { lib.roots.iter().skip(1).filter(|r| r.is_dir()).cloned().collect() };
+            if roots.is_empty() {
+                bail!("no library folder (run tools/fetch_library.sh or pass a folder)");
+            }
+            for root in roots {
+                let t = std::time::Instant::now();
+                let ix = audio::library::Index::build(&root, |i, n| {
+                    if i % 200 == 0 || i == n {
+                        eprint!("\r{}: {i}/{n}", root.display());
+                    }
+                })?;
+                eprintln!();
+                let secs: f32 = ix.files.iter().map(|e| e.seconds).sum();
+                println!("{}: {} files, {:.0} s of audio, indexed in {:.1} s -> {}", root.display(), ix.files.len(), secs, t.elapsed().as_secs_f32(), root.join(audio::library::Index::FILE).display());
+            }
+        }
+        Some("search") => {
+            let words: Vec<String> = rest[1..].to_vec();
+            if words.is_empty() {
+                bail!("sfx search WORD... (-WORD excludes)");
+            }
+            let lib = audio::Library::new(48000.0);
+            let mut hits = Vec::new();
+            let indexes: Vec<audio::library::Index> = lib.roots.iter().filter_map(|r| audio::library::Index::read(r).ok()).collect();
+            if indexes.is_empty() {
+                bail!("no index.json in the library roots: run `sfx index` (or tools/fetch_library.sh)");
+            }
+            for ix in &indexes {
+                for (score, e) in ix.search(&words) {
+                    hits.push((score, ix.root.clone(), e));
+                }
+            }
+            hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (_, root, e) in hits.iter().take(30) {
+                println!("{:60} {:5.2} s  peak {:5.1} dB  centroid {:5.0} Hz  {}ch  [{}]", e.path, e.seconds, e.peak, e.centroid, e.channels, root.display());
+            }
+            println!("{} matches (use the path as \"file\"; * picks variants: footstep_concrete_*.ogg)", hits.len());
+        }
         Some("gens") => {
             println!("PATCH fields: {}\n", audio::patch::PATCH_FIELDS);
             println!("LAYER fields (every type): {}\n", audio::patch::LAYER_FIELDS);
@@ -214,11 +261,19 @@ fn main() -> Result<()> {
             println!("BUSES: {}", audio::BUSES.join(", "));
             println!("ACOUSTICS: {}", Acoustics::NAMES);
             println!("IMPACT MATERIALS: {}", audio::gen::modal::MATERIALS);
+            println!("\nSOUNDSCAPE (.amb.json) fields: {}", audio::ambience::SCAPE_FIELDS);
+            println!("WORLD SOUNDS: moloz:impact/<{}> (param power), moloz:impact/debris (amount), moloz:impact/collapse (size), moloz:boom/explosion (size), moloz:boom/thunder (distance), moloz:step/<{}> (weight)", audio::world_sounds::IMPACT_CLASSES.join("|"), audio::world_sounds::SURFACES.join("|"));
         }
         Some("list") => {
             let a = Audio::offline(48000.0, false);
             for n in builtins() {
                 let about = a.locate(&n).ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("about").and_then(|x| x.as_str()).map(str::to_string)).unwrap_or_default();
+                println!("{n:40} {about}");
+            }
+            let mut a = a;
+            println!("\nSOUNDSCAPES (audio.set_ambience / --do \"ambience NAME\"):");
+            for n in builtin_files(".amb.json") {
+                let about = a.load_soundscape(&n).map(|s| s.about).unwrap_or_else(|e| format!("ERROR {e:#}"));
                 println!("{n:40} {about}");
             }
         }
@@ -233,18 +288,43 @@ fn main() -> Result<()> {
                 o.out = std::env::temp_dir().join("moloz_sfx_check");
                 o.variants = 3;
             }
-            let (mut bad, mut warn) = (0, 0);
+            let (mut bad, mut warn, mut skipped) = (0, 0, 0);
             let names = builtins();
             for n in &names {
                 match cmd_render(n, &o, check) {
                     Ok(w) => warn += w,
+                    // Patches that use the downloaded library are skipped without it.
+                    Err(e) if format!("{e:#}").contains("no sound file matches") => {
+                        skipped += 1;
+                        println!("skipped {n}: needs the sound library (tools/fetch_library.sh)");
+                    }
                     Err(e) => {
                         bad += 1;
                         println!("ERROR {n}: {e:#}");
                     }
                 }
             }
-            println!("{} sounds, {bad} failed, {warn} warnings", names.len());
+            // Soundscapes: parse them and list the patches they name that do not exist.
+            let mut a = Audio::offline(48000.0, false);
+            let scapes = builtin_files(".amb.json");
+            for n in &scapes {
+                match a.load_soundscape(n) {
+                    Ok(s) => {
+                        let names: Vec<&String> = s.beds.iter().map(|b| &b.sound).chain(s.spots.iter().map(|p| &p.sound)).collect();
+                        for snd in names {
+                            if a.locate(snd).is_err() {
+                                warn += 1;
+                                println!("{n}: WARNING: names a missing sound {snd}");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        bad += 1;
+                        println!("ERROR {n}: {e:#}");
+                    }
+                }
+            }
+            println!("{} sounds ({skipped} skipped), {} soundscapes, {bad} failed, {warn} warnings", names.len(), scapes.len());
             if bad > 0 {
                 std::process::exit(1);
             }
