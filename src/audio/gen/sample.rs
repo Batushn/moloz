@@ -107,10 +107,9 @@ pub fn sample(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
     let sr = s.sr as f64;
     let n = s.data.len() as f64;
     let (mut from, mut to) = (0.0, n);
-    if let Some(r) = spec.get("region") {
-        let pts = r.as_array().filter(|a| a.len() == 2).ok_or_else(|| anyhow!("{}: region wants [from, to] seconds", spec.what))?;
-        let a = pts[0].as_f64().unwrap_or(0.0) * sr;
-        let bb = pts[1].as_f64().unwrap_or(0.0) * sr;
+    if spec.has("region") {
+        let (a, bb) = spec.pair("region", (0.0, 0.0), rng)?;
+        let (a, bb) = (a as f64 * sr, bb as f64 * sr);
         from = a.clamp(0.0, n);
         to = bb.clamp(from, n);
     }

@@ -83,7 +83,7 @@ pub const SCAPE_FIELDS: &str = "about, acoustics (name or {size, decay, damping,
 fn pair(v: Option<&Value>, d: (f32, f32), what: &str) -> Result<(f32, f32)> {
     match v {
         None => Ok(d),
-        Some(Value::Array(a)) if a.len() == 2 => Ok((a[0].as_f64().unwrap_or(d.0 as f64) as f32, a[1].as_f64().unwrap_or(d.1 as f64) as f32)),
+        Some(Value::Array(a)) if a.len() == 2 && a.iter().all(Value::is_number) => Ok((a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(0.0) as f32)),
         Some(Value::Number(n)) => {
             let x = n.as_f64().unwrap_or(0.0) as f32;
             Ok((x, x))
@@ -93,7 +93,7 @@ fn pair(v: Option<&Value>, d: (f32, f32), what: &str) -> Result<(f32, f32)> {
 }
 
 fn vec3(v: &Value, what: &str) -> Result<Vec3> {
-    let a = v.as_array().filter(|a| a.len() == 3).ok_or_else(|| anyhow!("{what}: expected [x, y, z], got {v}"))?;
+    let a = v.as_array().filter(|a| a.len() == 3 && a.iter().all(Value::is_number)).ok_or_else(|| anyhow!("{what}: expected [x, y, z], got {v}"))?;
     let f = |i: usize| a[i].as_f64().unwrap_or(0.0) as f32;
     Ok(Vec3::new(f(0), f(1), f(2)))
 }

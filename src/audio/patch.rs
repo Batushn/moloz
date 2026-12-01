@@ -188,6 +188,24 @@ impl<'a> Spec<'a> {
             _ => bail!("{}: '{key}' must be a plain number or {{\"rand\": [a, b]}}", self.what),
         }
     }
+    /// `[low, high]` (each a number or `{"rand": [a, b]}`), or one number for both.
+    pub fn pair(&self, key: &str, default: (f32, f32), rng: &mut Rng) -> Result<(f32, f32)> {
+        let one = |v: &Value, rng: &mut Rng| -> Result<f32> {
+            match Num::parse(v, rng)? {
+                Num::Const(x) => Ok(x),
+                _ => bail!("{}: '{key}' items must be numbers or {{\"rand\": [a, b]}}", self.what),
+            }
+        };
+        match self.get(key) {
+            None => Ok(default),
+            Some(Value::Array(a)) if a.len() == 2 => Ok((one(&a[0], rng)?, one(&a[1], rng)?)),
+            Some(v @ Value::Number(_)) | Some(v @ Value::Object(_)) => {
+                let x = one(v, rng)?;
+                Ok((x, x))
+            }
+            Some(v) => bail!("{}: '{key}' wants [low, high], got {v}", self.what),
+        }
+    }
     pub fn str(&self, key: &str, default: &str) -> Result<String> {
         match self.get(key) {
             None => Ok(default.to_string()),

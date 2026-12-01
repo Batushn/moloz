@@ -415,7 +415,10 @@ impl Gen for Friction {
                             self.phase -= self.period;
                             // The next stick lasts a little more or less.
                             // Faster sliding locks into a steadier rhythm (the creak turns into a groan).
-                            let j = self.jitter * (1.2 - vn).clamp(0.15, 1.0);
+                            // Slow slips are halting and irregular; fast ones lock into a
+                            // steady pitch that only glides (per-slip timing noise would smear
+                            // the harmonics of a hinge's squeal into hiss).
+                            let j = self.jitter * (1.2 - vn).clamp(0.15, 1.0) * (60.0 / rate).clamp(0.06, 1.0);
                             self.period = (1.0 + self.rng.gauss() * 0.25 * j).clamp(0.4, 1.8);
                             // Slower slips release more stored energy.
                             let strength = p.min(1.0) * (0.35 + 0.65 * vn.min(1.0)) * (1.0 - self.jitter * 0.5 + self.rng.f() * self.jitter) * (0.7 + 0.3 * wob);
@@ -488,14 +491,6 @@ fn object_modes(spec: &Spec, b: &mut Build, default_mat: &str, ring_default: f32
     Ok((modes, pans, base))
 }
 
-fn range(spec: &Spec, key: &str, default: (f32, f32)) -> Result<(f32, f32)> {
-    match spec.get(key) {
-        None => Ok(default),
-        Some(Value::Array(a)) if a.len() == 2 => Ok((a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(0.0) as f32)),
-        Some(v) => bail!("{}: '{key}' wants [low, high], got {v}", spec.what),
-    }
-}
-
 pub fn friction(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
     let kind = match spec.str("kind", "scrape")?.as_str() {
         "scrape" | "slide" => Kind::Scrape,
@@ -513,7 +508,7 @@ pub fn friction(spec: &Spec, b: &mut Build) -> Result<Box<dyn Gen>> {
     let speed = spec.num("speed", 0.5, rng)?;
     let pressure = spec.num("pressure", 0.6, rng)?;
     let roughness = spec.f("roughness", 0.5, rng)?.clamp(0.0, 1.0);
-    let rate = range(spec, "rate", if kind == Kind::Squeak { (500.0, 1300.0) } else { (18.0, 220.0) })?;
+    let rate = spec.pair("rate", if kind == Kind::Squeak { (500.0, 1300.0) } else { (18.0, 220.0) }, rng)?;
     let jitter = spec.f("jitter", if kind == Kind::Squeak { 0.15 } else { 0.6 }, rng)?.clamp(0.0, 1.0);
     let direct = spec.f("direct", if kind == Kind::Scrape { 0.5 } else { 0.25 }, rng)?.max(0.0);
     let sr = b.sr;
