@@ -43,6 +43,8 @@ pub struct Engine {
     pub headless: bool,
     /// Pictures asked for with the `snap PATH` command (saved after the frame is drawn).
     pub snaps: Vec<String>,
+    /// Sound: patches, playing, mixing, acoustics (`audio/mod.rs`, `docs/audio.md`).
+    pub audio: crate::audio::Audio,
     /// Short text shown in the window title; use it as a makeshift HUD.
     pub status: String,
     /// Command-line arguments the engine did not consume.
@@ -83,6 +85,8 @@ struct Options {
     size: (u32, u32),
     vsync: bool,
     live: bool,
+    audio: Option<String>,
+    mute: bool,
 }
 
 impl Engine {
@@ -100,6 +104,7 @@ impl Engine {
             quit: false,
             headless,
             snaps: Vec::new(),
+            audio: crate::audio::Audio::null(),
             status: String::new(),
             args,
             gpu_timings: Vec::new(),
@@ -182,6 +187,9 @@ impl Engine {
     /// - `wind X Y Z`, `wet V`, `snowcover V`, `strike` (lightning near the camera)
     /// - `quality low|medium|high|ultra`
     pub fn command(&mut self, line: &str) -> Result<String> {
+        if let Some(r) = self.audio.command(line) {
+            return r;
+        }
         let mut words = line.split_whitespace();
         let name = words.next().unwrap_or("");
         if name == "paint" {
@@ -436,6 +444,8 @@ impl Engine {
             }
             self.accumulator -= FIXED_STEP;
         }
+        let cam = self.view_camera();
+        self.audio.update(&self.world, &cam, dt);
         self.input.end_frame();
         if std::mem::take(&mut self.release_click) {
             self.input.set_mouse(0, false);
@@ -466,10 +476,12 @@ const USAGE: &str = "engine options:
   --novsync         window: draw as fast as possible (for measuring frame rate)
   --live            with --shot: draw every simulated frame (shows TAA in motion; slower);
                     then --do \"N: snap PATH.png\" saves frame N too (motion strips)
+  --audio FILE.wav  with --shot: mix the game's sound offline and save it (+ FILE.spectrum.png)
+  --mute            window: no sound output
 any other argument is passed to the game";
 
 fn parse_args() -> Result<(Options, Vec<String>, Vec<(u64, String)>)> {
-    let mut opts = Options { shot: None, frames: 1, bench: 0, size: (1280, 720), vsync: true, live: false };
+    let mut opts = Options { shot: None, frames: 1, bench: 0, size: (1280, 720), vsync: true, live: false, audio: None, mute: false };
     let (mut rest, mut script) = (Vec::new(), Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -492,6 +504,8 @@ fn parse_args() -> Result<(Options, Vec<String>, Vec<(u64, String)>)> {
             }
             "--novsync" => opts.vsync = false,
             "--live" => opts.live = true,
+            "--audio" => opts.audio = Some(value("--audio")?),
+            "--mute" => opts.mute = true,
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -507,6 +521,12 @@ pub fn run(title: &str, mut game: impl Game) -> Result<()> {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,moloz=info")).try_init();
     let (opts, args, script) = parse_args()?;
     let mut engine = Engine::new(args, script, opts.shot.is_some(), opts.size);
+    engine.audio = match (&opts.shot, &opts.audio) {
+        (Some(_), Some(_)) => crate::audio::Audio::offline(48000.0, true),
+        (Some(_), None) => crate::audio::Audio::null(),
+        (None, _) if opts.mute => crate::audio::Audio::null(),
+        (None, _) => crate::audio::Audio::device(),
+    };
     game.init(&mut engine)?;
 
     if let Some(path) = &opts.shot {
@@ -668,6 +688,16 @@ fn run_headless(engine: &mut Engine, game: &mut dyn Game, opts: &Options, path: 
         }
     }
     save_png(path, opts.size, &pixels)?;
+    if let Some(wav) = &opts.audio {
+        engine.audio.save_recording(std::path::Path::new(wav))?;
+        let rec = engine.audio.recording().unwrap_or(&[]);
+        let png = std::path::Path::new(wav).with_extension("spectrum.png");
+        crate::audio::analysis::picture(&png, rec, engine.audio.sr, wav)?;
+        println!("audio: {wav} ({:.1} s) + {}", rec.len() as f32 / engine.audio.sr, png.display());
+        for e in engine.audio.errors() {
+            eprintln!("audio error: {e}");
+        }
+    }
     let info = engine.command("info")?;
     println!("saved {path} after {} frames; {info}", engine.frame);
     Ok(())

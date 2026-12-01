@@ -1,0 +1,8 @@
+{
+  "about": "Something wooden knocked or dropped (crate, plank, chair). Param power 0..1.",
+  "params": {"power": 0.8},
+  "vary": {"pitch": 1.0, "gain": 1.5},
+  "layers": [
+    {"type": "impact", "material": "wood", "shape": ["plate", "bar"], "size": {"rand": [0.3, 0.7], "log": true}, "force": "$power", "hardness": {"rand": [0.4, 0.7]}}
+  ]
+}

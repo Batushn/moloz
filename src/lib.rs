@@ -16,6 +16,7 @@ pub mod render;
 mod brickpool;
 pub mod gpu_timer;
 pub mod app;
+pub mod audio;
 pub mod input;
 pub mod scene;
 pub mod ui;
