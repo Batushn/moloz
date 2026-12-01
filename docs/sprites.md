@@ -122,6 +122,15 @@ planted, and the figure turns slightly towards the camera (`view_yaw`), so it ha
   `world.add_puppet` / `load_puppet` and `Puppet::animate` + `render` →
   `world.sprites.set_frame(sheet, 0, frame)` yourself). Each frame costs well under a
   millisecond of CPU; only the changed frame is uploaded.
+- **Pixel-art painting** (`"pixel_art": { "light", "bands", "shadow", "highlight",
+  "texture", "grain", "relief" }`, all optional): instead of shading the figure like a
+  3D model, each swatch becomes three tones (a cool darker shadow, the colour, a warm
+  light) and each pixel takes the tone its surface faces towards a painted key light, in
+  clean clusters broken by a cloth texture that sticks to the surface, with a tone of
+  shadow where parts cross and lone pixels cleaned up; the world lights it through coarse
+  normals (`relief`). Use ~0.017–0.02 m pixels (a person ≈ 85 px tall), chunky shapes (one
+  torso egg, thick limbs, coat skirts as panels on the thighs), no outline. This is the
+  look to use for characters (`../games/siginak/assets/people.py`).
 - Preview: `cargo run --release --example puppet -- PATH.puppet.json OUT.png [SCALE]
   [walk,run,…]` — ten moments of each move, colours | lit. Worked example:
   `../games/glix/assets/puppet.py` (writes `child.puppet.json`).

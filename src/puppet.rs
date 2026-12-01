@@ -77,6 +77,61 @@ pub struct PuppetDef {
     /// in metres (x forward, y up, z towards the camera) with the figure standing.
     pub bones: Vec<BoneDef>,
     pub shapes: Vec<ShapeDef>,
+    /// Paint it like pixel art instead of shading it like a 3D model (see `PixelArtDef`).
+    #[serde(default)]
+    pub pixel_art: Option<PixelArtDef>,
+}
+
+fn d_key() -> [f32; 3] {
+    [-0.45, 0.75, 0.5]
+}
+fn d_bands() -> [f32; 2] {
+    [0.18, 0.62]
+}
+fn d_cool() -> String {
+    "#2c2440".into()
+}
+fn d_warm() -> String {
+    "#ffe4b8".into()
+}
+fn d_texture() -> f32 {
+    0.16
+}
+fn d_grain() -> f32 {
+    0.045
+}
+fn d_relief() -> f32 {
+    0.3
+}
+
+/// Pixel-art painting: each swatch becomes a ramp of three hand-picked-looking tones (a
+/// cool, darker shadow; the colour; a warm light), each pixel takes the tone its surface
+/// faces towards a key light — in clean clusters, broken a little by a cloth-like texture
+/// that sticks to the surface (it does not crawl when the figure moves) — parts cast a
+/// tone of shadow on what they cross, lone pixels are cleaned up, and the normals handed
+/// to the world are coarse, so scene lamps also light it in flat clusters.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PixelArtDef {
+    /// Towards the painted key light, in the figure's frame (x forward, y up, z camera).
+    #[serde(default = "d_key")]
+    pub light: [f32; 3],
+    /// n·light thresholds between shadow / mid and mid / light.
+    #[serde(default = "d_bands")]
+    pub bands: [f32; 2],
+    /// Colour mixed into shadows and into lights.
+    #[serde(default = "d_cool")]
+    pub shadow: String,
+    #[serde(default = "d_warm")]
+    pub highlight: String,
+    /// How much the surface texture moves pixels between tones, and its cell size (m).
+    #[serde(default = "d_texture")]
+    pub texture: f32,
+    #[serde(default = "d_grain")]
+    pub grain: f32,
+    /// How much of the 3D shape the world's lights still see (0 = flat card, 1 = full).
+    #[serde(default = "d_relief")]
+    pub relief: f32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -208,6 +263,8 @@ pub struct Puppet {
     pixel: f32,
     yaw: Quat,
     outline: Option<u8>,
+    art: Option<PixelArtDef>,
+    hit: Vec<Vec3>,
     depth: Vec<f32>,
     who: Vec<u16>,
     /// Per pixel: bones whose solids cover it at any depth (bit = bone index % 64).
@@ -244,8 +301,11 @@ impl Puppet {
         if def.pixel <= 0.0 {
             bail!("{name}: pixel must be positive");
         }
-        // Swatches → three materials each: as painted, far side, line.
+        // Swatches → three materials each: as painted, far side, line (or, painted as pixel
+        // art: shadow, mid and light tones).
         let mut swatches: BTreeMap<&str, [u8; 3]> = BTreeMap::new();
+        let art = def.pixel_art.clone();
+        let tint = |hex: &str| parse_hex(hex).map(|c| Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32)).unwrap_or(Vec3::ZERO);
         for (key, s) in &def.palette {
             let d = match s {
                 Swatch::Color(color) => SwatchDef { color: color.clone(), rough: 0.75, metal: 0.0, glow: 0.0, flat: false, height: 0.0 },
@@ -254,6 +314,17 @@ impl Puppet {
             let Some(rgb) = parse_hex(&d.color) else { bail!("{name}: swatch '{key}' has a bad colour '{}' (use \"#rrggbb\")", d.color) };
             let shade = |k: f32| format!("#{:02x}{:02x}{:02x}", (rgb[0] as f32 * k) as u8, (rgb[1] as f32 * k) as u8, (rgb[2] as f32 * k) as u8);
             let mut add = |suffix: &str, color: &str| palette.add(Material::new(&format!("puppet {name} {key}{suffix}"), color).rough(d.rough).metal(d.metal).glow(d.glow));
+            if let Some(a) = &art {
+                let c = Vec3::new(rgb[0] as f32, rgb[1] as f32, rgb[2] as f32);
+                let hex = |v: Vec3| format!("#{:02x}{:02x}{:02x}", v.x.clamp(0.0, 255.0) as u8, v.y.clamp(0.0, 255.0) as u8, v.z.clamp(0.0, 255.0) as u8);
+                let dark = (c * 0.58).lerp(tint(&a.shadow), 0.28);
+                let light = (c * 1.16 + Vec3::splat(6.0)).lerp(tint(&a.highlight), 0.2);
+                let t0 = add(" t0", &hex(dark));
+                let t1 = add(" t1", &d.color);
+                let t2 = add(" t2", &hex(light));
+                swatches.insert(key.as_str(), [t0, t1, t2]);
+                continue;
+            }
             let base = add("", &d.color);
             let far = add(" far", &shade(def.far_shade));
             let line = add(" line", &shade(def.inner_lines));
@@ -341,6 +412,8 @@ impl Puppet {
             covers: vec![0; w * h],
             bit: 0,
             normal: vec![Vec3::Z; w * h],
+            art: def.pixel_art.clone(),
+            hit: vec![Vec3::ZERO; w * h],
         };
         Ok((puppet, sheet))
     }
@@ -406,6 +479,9 @@ impl Puppet {
                 Prim::Egg { c, r: radii, turn } => self.egg(p + r * c, Mat3::from_quat(r * turn), radii, id),
             }
         }
+        if self.art.is_some() {
+            return self.paint(&bp, &br);
+        }
         // Materials, inner lines, outline.
         let (w, h) = (self.width, self.height);
         let mut mat = vec![0u8; w * h];
@@ -464,6 +540,113 @@ impl Puppet {
         SpriteFrame { mat, normal }
     }
 
+    /// The pixel-art painter (see `PixelArtDef`).
+    fn paint(&mut self, bp: &[Vec3], br: &[Quat]) -> SpriteFrame {
+        let a = self.art.clone().expect("pixel art");
+        let (w, h) = (self.width, self.height);
+        let key = Vec3::from(a.light).normalize_or(Vec3::Z);
+        let inv_yaw = self.yaw.inverse();
+        let mut tone = vec![0u8; w * h];
+        let get = |x: i32, y: i32| -> Option<usize> { (x >= 0 && y >= 0 && x < w as i32 && y < h as i32).then(|| y as usize * w + x as usize) };
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let i = y as usize * w + x as usize;
+                let who = self.who[i];
+                if who == 0 {
+                    continue;
+                }
+                let s = &self.shapes[who as usize - 1];
+                let n = self.normal[i];
+                let mut l = n.dot(key);
+                // Cloth: noise in the bone's own frame, so it stays on the surface.
+                let local = br[s.bone].inverse() * (inv_yaw * self.hit[i] - bp[s.bone]);
+                l += a.texture * value_noise(local / a.grain.max(0.005));
+                // Parts passing in front cast a tone of shadow just beside their edge.
+                let z = self.depth[i];
+                'near: for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1), (-2, 0), (2, 0), (0, -2), (-1, -1), (1, -1)] {
+                    if let Some(j) = get(x + dx, y + dy) {
+                        let other = self.who[j];
+                        if other != 0 && self.covers[i] & (1u64 << (self.shapes[other as usize - 1].bone % 64)) == 0 && self.depth[j] - z > 0.035 {
+                            l -= 0.45;
+                            break 'near;
+                        }
+                    }
+                }
+                if s.far {
+                    l -= 0.22;
+                }
+                tone[i] = if l < a.bands[0] { 0 } else if l < a.bands[1] { 1 } else { 2 };
+            }
+        }
+        // Clean-up: a lone pixel takes the tone its same-part neighbours agree on.
+        let snapshot = tone.clone();
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let i = y as usize * w + x as usize;
+                let who = self.who[i];
+                if who == 0 {
+                    continue;
+                }
+                let mut seen: Option<u8> = None;
+                let mut agree = true;
+                let mut count = 0;
+                for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                    if let Some(j) = get(x + dx, y + dy) {
+                        if self.who[j] != who {
+                            continue;
+                        }
+                        count += 1;
+                        match seen {
+                            None => seen = Some(snapshot[j]),
+                            Some(t) if t != snapshot[j] => agree = false,
+                            _ => {}
+                        }
+                    }
+                }
+                if let (true, Some(t)) = (agree && count >= 3, seen) {
+                    if t != snapshot[i] {
+                        tone[i] = t;
+                    }
+                }
+            }
+        }
+        let mut mat = vec![0u8; w * h];
+        let mut normal = vec![[0i8; 2]; w * h];
+        for i in 0..w * h {
+            let who = self.who[i];
+            if who == 0 {
+                continue;
+            }
+            let s = &self.shapes[who as usize - 1];
+            mat[i] = s.mats[tone[i] as usize];
+            // Coarse normals: scene lamps light the figure in flat clusters too.
+            let n = self.normal[i];
+            let q = Vec3::new((n.x * 2.0).round() / 2.0, (n.y * 2.0).round() / 2.0, 1.0).normalize();
+            let o = Vec3::Z.lerp(q, a.relief).normalize();
+            normal[i] = [(o.x * 127.0).round() as i8, (o.y * 127.0).round() as i8];
+        }
+        if let Some(ink) = self.outline {
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    let i = y as usize * w + x as usize;
+                    if self.who[i] != 0 {
+                        continue;
+                    }
+                    for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                        if let Some(j) = get(x + dx, y + dy) {
+                            if self.who[j] != 0 {
+                                mat[i] = ink;
+                                normal[i] = normal[j];
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        SpriteFrame { mat, normal }
+    }
+
     /// Pixel range covering [lo, hi] in x (metres from the feet) and in y.
     fn span(&self, lo: Vec2, hi: Vec2) -> (usize, usize, usize, usize) {
         let (px, o) = (self.pixel, self.origin);
@@ -495,6 +678,7 @@ impl Puppet {
                     self.depth[i] = c.z + dz;
                     self.who[i] = id;
                     self.normal[i] = Vec3::new(d.x, d.y, dz) / r;
+                    self.hit[i] = Vec3::new(c.x + d.x, c.y + d.y, c.z + dz);
                 }
             }
         }
@@ -527,6 +711,7 @@ impl Puppet {
                     self.depth[i] = z;
                     self.who[i] = id;
                     self.normal[i] = (m * (u / r)).normalize_or(Vec3::Z);
+                    self.hit[i] = Vec3::new(p.x, p.y, z);
                 }
             }
         }
@@ -547,6 +732,27 @@ impl crate::world::World {
         let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).trim_end_matches(".json").trim_end_matches(".puppet").to_string();
         self.add_puppet(&def, &name)
     }
+}
+
+/// Smooth value noise in -1..1.
+fn value_noise(p: Vec3) -> f32 {
+    let hash = |x: i32, y: i32, z: i32| {
+        let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ (z as u32).wrapping_mul(0xcb1a_b31f);
+        h ^= h >> 13;
+        h = h.wrapping_mul(0x5bd1_e995);
+        h ^= h >> 15;
+        (h & 0xffff) as f32 / 32767.5 - 1.0
+    };
+    let i = p.floor();
+    let f = p - i;
+    let f = f * f * (Vec3::splat(3.0) - 2.0 * f);
+    let (x, y, z) = (i.x as i32, i.y as i32, i.z as i32);
+    let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let x00 = l(hash(x, y, z), hash(x + 1, y, z), f.x);
+    let x10 = l(hash(x, y + 1, z), hash(x + 1, y + 1, z), f.x);
+    let x01 = l(hash(x, y, z + 1), hash(x + 1, y, z + 1), f.x);
+    let x11 = l(hash(x, y + 1, z + 1), hash(x + 1, y + 1, z + 1), f.x);
+    l(l(x00, x10, f.y), l(x01, x11, f.y), f.z)
 }
 
 // ---------------------------------------------------------------- biped animator
