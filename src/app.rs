@@ -445,7 +445,7 @@ impl Engine {
             self.accumulator -= FIXED_STEP;
         }
         let cam = self.view_camera();
-        self.audio.update(&self.world, &cam, dt);
+        self.audio.update(&mut self.world, &cam, dt);
         self.input.end_frame();
         if std::mem::take(&mut self.release_click) {
             self.input.set_mouse(0, false);
@@ -518,7 +518,7 @@ fn parse_args() -> Result<(Options, Vec<String>, Vec<(u64, String)>)> {
 
 /// Starts the game. Returns when the window closes (or, with `--shot`, once the image is saved).
 pub fn run(title: &str, mut game: impl Game) -> Result<()> {
-    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,moloz=info")).try_init();
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,moloz=info,symphonia_metadata=error,symphonia_core=error")).try_init();
     let (opts, args, script) = parse_args()?;
     let mut engine = Engine::new(args, script, opts.shot.is_some(), opts.size);
     engine.audio = match (&opts.shot, &opts.audio) {

@@ -9,12 +9,20 @@
 //! let v = e.audio.play_with(gen, Play::at(pos).param("load", 0.3));
 //! e.audio.set(v, "load", 0.9);                            // live parameter
 //! e.audio.set_acoustics(Acoustics::named("bunker").unwrap());
+//! e.audio.set_ambience(Some("moloz:scape/bunker"), 2.0)?;     // a soundscape (ambience.rs)
+//! e.audio.ambience_param("alarm", 1.0);
+//! let surface = Audio::surface_at(&e.world, feet);          // footsteps (world_sounds.rs)
+//! e.audio.footstep(feet, surface, 0.5);
 //! ```
+//!
+//! Impacts, debris, collapses, explosions and thunder sound by themselves
+//! (`audio.world_sounds`, `world_sounds.rs`). Recordings: `library.rs` (+ `sfx index/search`).
 //!
 //! Patches are layered *models* of where sounds come from (struck objects, friction, air,
 //! bubbles, engines, recordings), rebuilt with new random numbers on every play, so no two
 //! plays are identical and nothing sounds like a bare oscillator.
 
+pub mod ambience;
 pub mod analysis;
 pub mod dsp;
 pub mod fx;
@@ -24,10 +32,11 @@ pub mod mixer;
 pub mod patch;
 #[cfg(test)]
 mod tests;
+pub mod world_sounds;
 
 use anyhow::{anyhow, bail, Context, Result};
 use glam::Vec3;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -135,6 +144,13 @@ pub struct Audio {
     pub occlusion: bool,
     status: Status,
     errors: Vec<String>,
+    /// Sound names that failed to load (not looked up again by `play_first`).
+    missing: HashSet<String>,
+    /// The current soundscape (`set_ambience`, `ambience_param`).
+    ambience: ambience::Ambience,
+    /// Make sounds for impacts, debris, collapses, explosions and thunder by themselves.
+    pub world_sounds: bool,
+    world_state: world_sounds::WorldSounds,
 }
 
 impl Audio {
@@ -158,6 +174,10 @@ impl Audio {
             occlusion: true,
             status: Status::default(),
             errors: Vec::new(),
+            missing: HashSet::new(),
+            ambience: ambience::Ambience::default(),
+            world_sounds: true,
+            world_state: world_sounds::WorldSounds::default(),
         }
     }
 
@@ -479,13 +499,16 @@ impl Audio {
     // ---- Frame ---------------------------------------------------------------------
 
     /// Called by the engine once a frame after `Game::update`.
-    pub fn update(&mut self, world: &crate::world::World, cam: &crate::camera::Camera, dt: f32) {
+    pub fn update(&mut self, world: &mut crate::world::World, cam: &crate::camera::Camera, dt: f32) {
         self.time += dt;
         if self.listener_follows_camera {
             let f = cam.forward();
             let right = f.cross(Vec3::Y).normalize_or_zero();
             self.set_listener(cam.pos, right, f);
         }
+        self.world_events(world);
+        let weather = world.weather.clone();
+        self.update_ambience(Some(&weather), dt);
         self.reload_timer += dt;
         if self.reload_timer > 0.5 {
             self.reload_timer = 0.0;
@@ -593,7 +616,8 @@ impl Audio {
     }
 
     /// Script commands: `sound NAME [X Y Z]`, `sound stop`, `acoustics NAME`, `bus NAME DB`,
-    /// `audio` (status). Returns None for other commands.
+    /// `ambience NAME [FADE]`, `ambience off [FADE]`, `ambience` (current + params),
+    /// `ambience_param NAME VALUE`, `audio` (status). Returns None for other commands.
     pub fn command(&mut self, line: &str) -> Option<Result<String>> {
         let w: Vec<&str> = line.split_whitespace().collect();
         let f = |i: usize| w.get(i).and_then(|x| x.parse::<f32>().ok());
@@ -625,6 +649,16 @@ impl Audio {
                     Ok(String::new())
                 }
                 Err(_) => Err(anyhow!("bus NAME DB")),
+            },
+            ["ambience", "off", ..] => self.set_ambience(None, f(2).unwrap_or(1.0)).map(|_| String::new()),
+            ["ambience", name, ..] => self.set_ambience(Some(name), f(2).unwrap_or(1.0)).map(|_| String::new()),
+            ["ambience"] => Ok(format!("{:?} params {:?}", self.ambience.current_name(), self.ambience.params)),
+            ["ambience_param", name, v] => match v.parse() {
+                Ok(x) => {
+                    self.ambience_param(name, x);
+                    Ok(String::new())
+                }
+                Err(_) => Err(anyhow!("ambience_param NAME VALUE")),
             },
             ["audio"] => Ok(format!("{} voices, peak {:.1} dB, rms {:.1} dB, limiting {:.1} dB, load {:.0}%", self.status.voices, self.status.peak, self.status.rms, self.status.limiting, self.status.load * 100.0)),
             _ => return None,
