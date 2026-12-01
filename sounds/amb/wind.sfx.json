@@ -1,0 +1,9 @@
+{
+  "about": "Outdoor wind, gusting; edge whistles in strong gusts. Param strength 0..1 (0.2 breeze, 0.5 windy, 0.9 gale). Loop.",
+  "bus": "ambience",
+  "loop": true,
+  "params": {"strength": 0.5},
+  "layers": [
+    {"type": "wind", "strength": "$strength", "gust": 0.7, "whistle": 0.35, "rumble": 0.6, "hiss": 0.5}
+  ]
+}

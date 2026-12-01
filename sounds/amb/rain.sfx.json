@@ -1,0 +1,11 @@
+{
+  "about": "Rain outdoors on hard ground with puddles: near drops and the wash of the rest. Param intensity 0..1 (0.15 drizzle, 0.5 rain, 1 downpour). Loop.",
+  "gain": 3,
+  "bus": "ambience",
+  "loop": true,
+  "params": {"intensity": 0.5},
+  "layers": [
+    {"type": "rain", "intensity": "$intensity", "surface": "concrete", "near": 0.25, "wash": 1.0},
+    {"type": "rain", "intensity": {"param": "intensity", "map": [[0, 0], [1, 0.6]]}, "surface": "water", "near": 0.5, "wash": 0.2, "drops": 120, "gain": -4}
+  ]
+}

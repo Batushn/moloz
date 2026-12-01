@@ -153,7 +153,10 @@ pub fn analyse(data: &[[f32; 2]], sr: f32) -> Report {
     padded.extend(std::iter::repeat_n(0.0, n / 2));
     let st = stft(&padded, sr, n, 1024);
     let bin = sr / n as f32;
-    let loud: Vec<&Vec<f32>> = st.frames.iter().filter(|f| f.iter().cloned().fold(-200.0, f32::max) > pk - 50.0).collect();
+    // Loud frames relative to the loudest frame (a blip shorter than a frame spreads its
+    // energy, so comparing with the waveform peak would call it silent).
+    let fmax = st.frames.iter().flatten().cloned().fold(-200.0, f32::max);
+    let loud: Vec<&Vec<f32>> = st.frames.iter().filter(|f| f.iter().cloned().fold(-200.0, f32::max) > fmax - 50.0).collect();
     if loud.is_empty() {
         r.warnings.push("silent".into());
         return r;
@@ -180,7 +183,27 @@ pub fn analyse(data: &[[f32; 2]], sr: f32) -> Report {
         }
     }
     r.centroid = cw / cs.max(1e-20);
-    r.flatness = ((lg / cnt).exp() / (ar / cnt).max(1e-30)) as f32;
+    let _ = (lg, ar, cnt);
+    // Flatness measured locally (third-octave bands from 200 Hz, weighted by their
+    // energy), so a steeply sloped noise (brown rumble) still counts as noise and only
+    // peaky, tonal spectra score low.
+    let (mut fw, mut fs) = (0.0f64, 0.0f64);
+    let mut lo_f = 200.0f32;
+    while lo_f < 16000.0 {
+        let hi_f = lo_f * 1.26;
+        let (a, b) = ((lo_f / bin) as usize, ((hi_f / bin) as usize).min(n / 2 - 1));
+        if b > a + 3 {
+            let band = &avg[a..b];
+            let m = band.len() as f64;
+            let ar: f64 = band.iter().map(|p| *p as f64).sum::<f64>() / m;
+            let lg: f64 = band.iter().map(|p| (*p as f64 + 1e-30).ln()).sum::<f64>() / m;
+            let fl = lg.exp() / ar.max(1e-30);
+            fw += fl * ar;
+            fs += ar;
+        }
+        lo_f = hi_f;
+    }
+    r.flatness = (fw / fs.max(1e-30)) as f32;
     for (i, c) in [31.25f32, 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0].iter().enumerate() {
         let (lo, hi) = ((c / 1.414 / bin) as usize, ((c * 1.414 / bin) as usize).min(n / 2 - 1));
         let e: f32 = avg[lo.max(1)..=hi.max(lo.max(1))].iter().sum();
@@ -224,12 +247,24 @@ pub fn analyse(data: &[[f32; 2]], sr: f32) -> Report {
     }
     r.harmonic = best;
     // Flux.
-    let mut flux = 0.0;
+    // Only bins within 60 dB of the loudest count, so a low-passed rumble is judged on
+    // the band it actually has, not on silent bins that never change.
+    let floor = top - 60.0;
+    let (mut flux, mut cnt_f) = (0.0f32, 0usize);
     for wnd in st.frames.windows(2) {
-        let d: f32 = wnd[0].iter().zip(&wnd[1]).skip(2).take(n / 4).map(|(a, b)| (a.max(-90.0) - b.max(-90.0)).abs()).sum();
-        flux += d / (n / 4) as f32;
+        let (mut d, mut k) = (0.0f32, 0usize);
+        for (a, b) in wnd[0].iter().zip(&wnd[1]).skip(2).take(n / 4) {
+            if a.max(*b) > floor {
+                d += (a.max(floor) - b.max(floor)).abs();
+                k += 1;
+            }
+        }
+        if k > 0 {
+            flux += d / k as f32;
+            cnt_f += 1;
+        }
     }
-    r.flux = flux / (st.frames.len().max(2) - 1) as f32;
+    r.flux = flux / cnt_f.max(1) as f32;
 
     // Warnings.
     if r.peak < -30.0 {

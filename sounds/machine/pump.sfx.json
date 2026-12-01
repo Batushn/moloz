@@ -1,0 +1,14 @@
+{
+  "about": "A water pump: piston strokes thumping, liquid gurgling through the pipes, motor drone. Param speed 0..1. Loop.",
+  "bus": "machines",
+  "loop": true,
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "params": {"speed": 1.0},
+  "spatial": {"near": 2.0, "far": 40},
+  "layers": [
+    {"type": "engine", "rpm": {"param": "speed", "map": [[0, 0], [1, 160]]}, "throttle": 0.6, "cylinders": 1, "two_stroke": true, "exhaust": 3.5, "muffler": 0.9, "intake": 0.0, "mech": 0.9, "jitter": 0.2, "body": 400, "size": 2.5, "gain": -2},
+    {"type": "bubbles", "rate": {"param": "speed", "map": [[0, 0], [1, 45]]}, "rmin": 2, "rmax": 9, "small": 0.5, "rise": 0.08, "width": 0.4, "gain": -10, "filter": ["lp", 1800]},
+    {"type": "motor", "rpm": {"param": "speed", "map": [[0, 0], [1, 1450]]}, "ref_rpm": 1450, "blades": 0, "air": 0.1, "whine": 0.3, "order": 12, "bearing": 0.2, "thrum": 0.4, "hum": 0.3, "size": 0.6, "gain": -12}
+  ],
+  "fx": [{"type": "room", "size": 4, "wet": 0.3, "damp": 0.3}]
+}

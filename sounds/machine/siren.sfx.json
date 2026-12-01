@@ -1,0 +1,16 @@
+{
+  "about": "Mechanical air-raid / bunker alarm siren: a rotor chopping air through a horn; pitch follows the rotor. Param speed 0..1 (wind it up and down slowly for the wail). Loop.",
+  "gain": -17,
+  "bus": "machines",
+  "loop": true,
+  "vary": {"pitch": 1.2, "gain": 1.5},
+  "params": {"speed": 1.0},
+  "spatial": {"near": 6.0, "far": 400, "rolloff": 0.8},
+  "layers": [
+    {"type": "tube", "freq": {"param": "speed", "map": [[0, 60], [1, 560]]}, "feedback": 0.86, "breath": 1.0, "chop": 0.85, "damp": 3500, "jitter": 0.4, "level": {"param": "speed", "map": [[0, 0], [0.2, 0.4], [1, 1]]}, "gain": 2},
+    {"type": "tube", "freq": {"param": "speed", "map": [[0, 76], [1, 708]]}, "feedback": 0.8, "breath": 0.8, "chop": 0.9, "damp": 3000, "jitter": 0.5, "level": {"param": "speed", "map": [[0, 0], [0.2, 0.3], [1, 0.7]]}, "gain": -4},
+    {"type": "noise", "colour": 0.6, "low": 700, "high": 5000, "drift": 0.6, "rate": 0.7, "level": "$speed", "gain": -30},
+    {"type": "motor", "rpm": {"param": "speed", "map": [[0, 0], [1, 2800]]}, "ref_rpm": 2800, "blades": 0, "air": 0.5, "whine": 0.2, "bearing": 0.2, "thrum": 0.3, "size": 0.5, "gain": -24}
+  ],
+  "fx": [{"type": "drive", "amount": 0.6, "tone": 7000}, {"type": "room", "size": 20, "wet": 0.3, "damp": 0.5}]
+}

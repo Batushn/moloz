@@ -1,0 +1,12 @@
+{
+  "about": "A continuous deep rumble: earthquake, a collapsing structure far off, heavy machinery through the ground, a bunker shaking. Param intensity 0..1. Loop.",
+  "bus": "sfx",
+  "loop": true,
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "params": {"intensity": 0.6},
+  "reverb": 0.4,
+  "layers": [
+    {"type": "rumble", "kind": "roll", "intensity": "$intensity", "crackle": 0.6},
+    {"type": "noise", "colour": 2.0, "low": 20, "high": 160, "drift": 0.9, "rate": 0.5, "gusts": 0.8, "level": "$intensity", "gain": -4}
+  ]
+}

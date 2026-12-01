@@ -1,0 +1,12 @@
+{
+  "about": "Heavy machinery somewhere far through walls: a low drone of big motors, slow throbbing, the odd far clank. Loop.",
+  "gain": -9,
+  "bus": "ambience",
+  "loop": true,
+  "layers": [
+    {"type": "motor", "rpm": 740, "ref_rpm": 700, "blades": 0, "air": 0.6, "whine": 0.1, "order": 12, "bearing": 0.05, "rattle": 0.25, "thrum": 1.0, "size": 4, "filter": ["lp", 380]},
+    {"type": "noise", "colour": 2.0, "low": 20, "high": 220, "drift": 0.7, "rate": 0.05, "gusts": 0.5, "gain": -2},
+    {"type": "hum", "freq": 100, "harmonics": 5, "even": 0.8, "buzz": 0.2, "casing": 260, "noise": 0, "drift": 0.9, "gain": -12, "filter": ["lp", 500]}
+  ],
+  "fx": [{"type": "room", "size": 25, "wet": 0.4, "damp": 0.6}]
+}

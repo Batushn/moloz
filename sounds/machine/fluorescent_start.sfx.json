@@ -1,0 +1,10 @@
+{
+  "about": "A fluorescent tube starting: starter clicks, the tube flickering on with stuttering buzz, then settling into its hum.",
+  "bus": "sfx",
+  "vary": {"gain": 2},
+  "layers": [
+    {"type": "impact", "material": "plastic", "shape": "shell", "size": 0.03, "force": 0.5, "hardness": 0.9, "repeat": {"count": 3, "every": 0.22, "jitter": 0.09, "gain": -2}, "gain": -12},
+    {"type": "hum", "freq": 50, "harmonics": 14, "even": 0.7, "buzz": 1.0, "sharp": 12, "casing": 1400, "noise": 0.4, "drift": 0.8, "at": 0.15, "env": [[0, 0], [0.02, 1], [0.08, 0], [0.25, 0], [0.28, 1], [0.33, 0.1], [0.45, 0], [0.5, 1], [0.55, 0.3], [0.6, 1], [1.5, 0.6], [2.6, 0.45]], "dur": 2.6, "fade": 0.3, "gain": -2},
+    {"type": "noise", "colour": 0.0, "low": 3000, "high": 12000, "drift": 0.3, "rate": 8, "at": 0.15, "env": [[0, 0], [0.02, 1], [0.06, 0], [0.28, 1], [0.32, 0], [0.5, 1], [0.6, 0]], "dur": 0.7, "gain": -26}
+  ]
+}

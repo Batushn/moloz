@@ -1,0 +1,11 @@
+{
+  "about": "An energy bolt hitting a surface: a sharp crack, a short scorched sizzle, a dispersive zap and a low thud.",
+  "bus": "sfx",
+  "vary": {"pitch": 1.5, "gain": 2},
+  "layers": [
+    {"type": "rumble", "kind": "blast", "size": 0.04, "distance": 0.0, "crackle": 1.0, "length": 0.3},
+    {"type": "wire", "stages": {"rand": [60, 90]}, "coef": 0.8, "loop": 0.015, "feedback": 0.3, "excite": "burst", "burst": 0.006, "bright": 0.9, "gain": -8},
+    {"type": "fire", "size": 0.4, "crackle": 1.0, "roar": 0.1, "hiss": 1.0, "pops": 0, "dur": 0.5, "fade": 0.35, "filter": ["hp", 900], "gain": -6},
+    {"type": "impact", "material": ["concrete", "metal"], "size": 0.5, "force": 0.6, "hardness": 0.4, "gain": -12}
+  ]
+}

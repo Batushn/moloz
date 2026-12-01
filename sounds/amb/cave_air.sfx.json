@@ -1,0 +1,12 @@
+{
+  "about": "Air in a cave or deep tunnel: very low pressure swells, a hollow breathing resonance, faint far water. Loop.",
+  "gain": -6,
+  "bus": "ambience",
+  "loop": true,
+  "layers": [
+    {"type": "noise", "colour": 2.0, "low": 18, "high": 260, "drift": 0.8, "rate": 0.04, "gusts": 0.7},
+    {"type": "noise", "colour": 1.0, "low": 150, "high": 1400, "drift": 0.8, "rate": 0.06, "gusts": 0.6, "resonances": [[190, 12, 2], [287, 14, -2]], "gain": -12},
+    {"type": "bubbles", "rate": 1.5, "rmin": 1.5, "rmax": 5, "rise": 0.6, "width": 1.0, "gain": -28, "filter": ["lp", 2500]}
+  ],
+  "fx": [{"type": "delay", "time": 0.41, "feedback": 0.3, "wet": 0.2, "tone": 1500}]
+}

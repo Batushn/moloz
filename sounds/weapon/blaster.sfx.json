@@ -1,0 +1,11 @@
+{
+  "about": "Blaster bolt: the classic hit-a-guy-wire sound — a hard hit on a long tensioned cable, a falling 'pyoo' that echoes back along the wire.",
+  "bus": "sfx",
+  "vary": {"pitch": 1.5, "gain": 1.5},
+  "limit": 6,
+  "layers": [
+    {"type": "wire", "stages": {"rand": [180, 220]}, "coef": {"rand": [0.89, 0.915]}, "loop": {"rand": [0.055, 0.07]}, "feedback": 0.6, "damp": 6000, "excite": "click", "hardness": 1.0, "bright": 0.6, "filter": [["hp", 200], ["peak", 1800, 0.7, 2]]},
+    {"type": "impact", "material": "metal", "shape": "tube", "size": 2.5, "force": 0.5, "hardness": 1.0, "ring": 0.6, "gain": -28}
+  ],
+  "fx": [{"type": "drive", "amount": 0.4, "tone": 10000}]
+}

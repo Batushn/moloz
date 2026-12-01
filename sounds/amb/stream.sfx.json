@@ -1,0 +1,11 @@
+{
+  "about": "A small stream or water running in a gutter/channel: bubbling over stones and the hiss of white water. Loop.",
+  "gain": -4,
+  "bus": "ambience",
+  "loop": true,
+  "layers": [
+    {"type": "bubbles", "rate": {"mul": [180, {"param": "flow", "default": 1}]}, "rmin": 0.7, "rmax": 6, "small": 1.4, "rise": 0.15, "wash": 0.6, "width": 0.9},
+    {"type": "noise", "colour": 0.5, "low": 900, "high": 9000, "drift": 0.6, "rate": 0.4, "gusts": 0.3, "gain": -24},
+    {"type": "noise", "colour": 1.8, "low": 40, "high": 300, "drift": 0.5, "rate": 0.3, "gain": -16}
+  ]
+}

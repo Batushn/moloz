@@ -1,0 +1,13 @@
+{
+  "about": "Heavy laser rifle shot: a long low wire chirp with ringing returns, a pressure thump, crackling discharge and the stock's metal ring.",
+  "bus": "sfx",
+  "vary": {"pitch": 1.0, "gain": 1.5},
+  "limit": 4,
+  "layers": [
+    {"type": "wire", "stages": {"rand": [240, 300]}, "coef": {"rand": [0.88, 0.9]}, "loop": {"rand": [0.04, 0.05]}, "feedback": 0.55, "damp": 5000, "excite": "click", "hardness": 0.8, "bright": 0.5, "filter": ["hp", 120]},
+    {"type": "wire", "stages": 90, "coef": 0.8, "loop": 0, "excite": "burst", "burst": 0.012, "bright": 0.9, "gain": -10},
+    {"type": "rumble", "kind": "blast", "size": 0.05, "distance": 0.0, "crackle": 0.8, "length": 0.4, "gain": -8},
+    {"type": "impact", "material": "metal", "shape": "tube", "size": 0.4, "force": 0.4, "hardness": 0.6, "ring": 0.3, "gain": -20}
+  ],
+  "fx": [{"type": "drive", "amount": 0.8, "tone": 9000}, {"type": "comp", "threshold": -14, "ratio": 3, "attack": 0.002, "release": 0.1, "makeup": 2}]
+}

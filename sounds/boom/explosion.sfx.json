@@ -1,0 +1,13 @@
+{
+  "about": "An explosion nearby: the shock wave, fireball roar, debris crackle and a long rumble. Param size 0..1 (0.2 grenade, 0.6 car bomb, 1 building).",
+  "bus": "sfx",
+  "params": {"size": 0.5},
+  "vary": {"pitch": 1.0, "gain": 1},
+  "reverb": 0.5,
+  "spatial": {"near": 4.0, "far": 600, "rolloff": 0.85},
+  "layers": [
+    {"type": "rumble", "kind": "blast", "size": "$size", "distance": 0.05, "crackle": 0.8},
+    {"type": "impact", "material": "concrete", "shape": "block", "size": 1.5, "force": "$size", "hardness": 0.3, "bounces": 4, "bounce_time": 0.35, "restitution": 0.5, "at": 0.3, "gain": -16}
+  ],
+  "fx": [{"type": "drive", "amount": 1.2, "tone": 9000}, {"type": "comp", "threshold": -12, "ratio": 3, "attack": 0.003, "release": 0.3, "makeup": 3}]
+}

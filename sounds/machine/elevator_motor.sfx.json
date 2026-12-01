@@ -1,0 +1,15 @@
+{
+  "about": "Freight lift / elevator drive running: geared motor whine, cable and pulley rumble, the car's rattle. Param speed 0..1 (start at 0 and raise for the run-up). Loop.",
+  "gain": 0,
+  "bus": "machines",
+  "loop": true,
+  "vary": {"pitch": 0.8, "gain": 1.5},
+  "params": {"speed": 1.0},
+  "spatial": {"near": 2.0, "far": 50},
+  "layers": [
+    {"type": "motor", "rpm": {"param": "speed", "map": [[0, 0], [1, 1450]]}, "ref_rpm": 1450, "blades": 0, "air": 0.2, "whine": 0.6, "order": 17, "bearing": 0.3, "rattle": 0.5, "thrum": 0.7, "hum": 0.4, "size": 1.0},
+    {"type": "motor", "rpm": {"param": "speed", "map": [[0, 0], [1, 90]]}, "ref_rpm": 90, "blades": 0, "air": 0.0, "whine": 0.0, "bearing": 0.1, "rattle": 0.9, "thrum": 1.0, "size": 3, "gain": -4, "filter": ["lp", 900]},
+    {"type": "noise", "colour": 1.8, "low": 30, "high": 400, "drift": 0.6, "rate": 0.8, "level": "$speed", "gain": -10}
+  ],
+  "fx": [{"type": "room", "size": 3, "wet": 0.3, "damp": 0.3}]
+}

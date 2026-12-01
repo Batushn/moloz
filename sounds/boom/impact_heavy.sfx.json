@@ -1,0 +1,13 @@
+{
+  "about": "Something very heavy slamming down (a dropped container, a collapsing beam, a blast door hitting its frame): a deep body thud, a short shock, rattling debris.",
+  "bus": "sfx",
+  "params": {"power": 1.0},
+  "vary": {"pitch": 1.5, "gain": 1.5},
+  "reverb": 0.45,
+  "layers": [
+    {"type": "impact", "material": ["concrete", "metal"], "shape": "block", "size": {"rand": [2, 4]}, "force": "$power", "hardness": 0.4, "ring": 1.5, "gain": -2},
+    {"type": "rumble", "kind": "blast", "size": 0.12, "distance": 0.2, "crackle": 0.9, "length": 1.2, "gain": -4},
+    {"type": "impact", "material": ["stone", "metal", "concrete"], "size": 0.08, "force": 0.3, "bounces": 6, "bounce_time": 0.09, "restitution": 0.6, "at": {"rand": [0.05, 0.15]}, "gain": -16}
+  ],
+  "fx": [{"type": "drive", "amount": 0.8, "tone": 8000}]
+}
